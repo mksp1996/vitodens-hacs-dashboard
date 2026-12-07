@@ -73,26 +73,33 @@ class VitodensCockpitPanel extends HTMLElement {
     ];
     const dayNames = days[index] || [];
     const categoryNames = type === "heating"
-      ? ["heizzeiten","heizzeit","heizung zeit","heizung schaltzeit"]
+      ? ["heizzeiten","heizzeit","heizung zeit","heizung schaltzeit","heizplan","heizprogramm"]
       : type === "hotwater"
-        ? ["warmwasserzeiten","warmwasser zeit","ww zeiten","ww zeit"]
-        : ["warmwasserzirkulation","zirkulationszeiten","zirkulation zeit","zirkulation"];
-    const candidates = Object.entries(states).filter(([id]) => id.startsWith("text."));
+        ? ["warmwasserzeiten","warmwasser zeit","ww zeiten","ww zeit","warmwasserplan"]
+        : ["warmwasserzirkulation","zirkulationszeiten","zirkulation zeit","zirkulation","zirkulationsplan"];
+    // Do not assume the ESPHome text entity's HA domain or generated entity_id.
+    // The device's friendly_name is often the most reliable identifier.
+    const candidates = Object.entries(states);
     const scored = candidates.map(([id, entity]) => {
       const raw = this._normalize(id + " " + ((entity.attributes && entity.attributes.friendly_name) || ""));
       const words = raw.split(" ");
-      const dayMatch = dayNames.some(day => day.length > 2 ? words.includes(day) : words.includes(day));
+      const dayMatch = dayNames.some(day => words.includes(day));
       if (!dayMatch) return {id, score:0};
+      const hasDhw = words.includes("warmwasser") || words.includes("ww");
+      const hasCirculation = words.includes("zirkulation") || words.includes("zirkulations");
+      if (type === "heating" && (hasDhw || hasCirculation)) return {id,score:0};
+      if (type === "hotwater" && (!hasDhw || hasCirculation)) return {id,score:0};
+      if (type === "circulation" && !hasCirculation) return {id,score:0};
       let categoryScore = 0;
       categoryNames.forEach(name => {
         const normalized = this._normalize(name);
         if (raw.includes(normalized)) categoryScore = Math.max(categoryScore, normalized.length);
       });
-      // ESPHome often prefixes entity IDs with the device name. Match semantic
-      // fragments as a fallback when the generated slug differs from the name.
-      if (!categoryScore && type === "heating" && words.includes("heiz") && words.includes("zeiten")) categoryScore = 5;
-      if (!categoryScore && type === "hotwater" && words.includes("warmwasser") && (words.includes("zeiten") || words.includes("zeit"))) categoryScore = 5;
-      if (!categoryScore && type === "circulation" && words.includes("zirkulation")) categoryScore = 5;
+      if (!categoryScore && type === "heating" && (words.some(word => word.startsWith("heiz")) || words.includes("heizung")) && words.some(word => word.startsWith("zeit") || word.includes("zeitplan") || word.includes("schalt"))) categoryScore = 8;
+      if (!categoryScore && type === "hotwater" && hasDhw && words.some(word => word.startsWith("zeit") || word.includes("zeitplan"))) categoryScore = 8;
+      if (!categoryScore && type === "circulation" && hasCirculation && words.some(word => word.startsWith("zeit") || word.includes("zeitplan"))) categoryScore = 8;
+      // Exact expected ESPHome label with any HA domain is a strong match.
+      if (raw.includes(this._normalize(def.prefix)) && dayMatch) categoryScore = Math.max(categoryScore, 20);
       return {id, score:categoryScore};
     }).filter(item => item.score > 0).sort((a,b) => b.score-a.score);
     if (!scored.length) return undefined;
