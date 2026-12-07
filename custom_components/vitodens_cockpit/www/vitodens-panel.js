@@ -84,8 +84,8 @@ class VitodensCockpitPanel extends HTMLElement {
 
   _resolvedId(key) {
     const states = this._hass && this._hass.states;
-    if (!states) return this._resolvedId(key);
-    const preferred = this._resolvedId(key);
+    if (!states) return this._ids()[key];
+    const preferred = this._ids()[key];
     if (states[preferred]) return preferred;
     const domains = this._entityDomains()[key] || [];
     const aliases = (this._entityAliases()[key] || []).map(value => this._normalize(value));
