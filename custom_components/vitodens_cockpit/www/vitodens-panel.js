@@ -226,8 +226,10 @@ class VitodensCockpitPanel extends HTMLElement {
             <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
           </div>
         </section>
-        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.1.0</div>
+        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.1.2</div>
       </main>`;
+    this.shadowRoot.innerHTML = content;
+
     this.shadowRoot.querySelectorAll("[data-entity]").forEach((button) => {
       button.addEventListener("click", async () => {
         const entityId = button.getAttribute("data-entity");
