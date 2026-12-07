@@ -1,0 +1,11 @@
+{
+  "domain": "vitodens_cockpit",
+  "name": "Vitodens Cockpit",
+  "codeowners": ["@mksp1996"],
+  "config_flow": true,
+  "documentation": "https://github.com/mksp1996/vitodens-hacs-dashboard",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/mksp1996/vitodens-hacs-dashboard/issues",
+  "version": "1.1.0",
+  "requirements": []
+}
