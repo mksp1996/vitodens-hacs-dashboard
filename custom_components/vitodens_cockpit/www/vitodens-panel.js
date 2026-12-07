@@ -109,6 +109,13 @@ class VitodensCockpitPanel extends HTMLElement {
     return '<div class="control"><span>' + icon + ' ' + title + '</span><button data-entity="' + this._ids()[key] + '" class="' + (active ? "active" : "") + '">' + (active ? "Ein" : "Aus") + '</button></div>';
   }
 
+  _binaryStatus(key, title, icon) {
+    const entity = this._entity(key);
+    if (!entity) return '<div class="control"><span>' + icon + ' ' + title + '</span><em>Entität nicht gefunden</em></div>';
+    const active = entity.state === "on";
+    return '<div class="control"><span>' + icon + ' ' + title + '</span><span class="pill ' + (active ? "" : "bad") + '">' + (active ? "Aktiv" : "Inaktiv") + '</span></div>';
+  }
+
   _climate(key, title) {
     const entity = this._entity(key);
     if (!entity) return '<div class="control"><span>' + title + '</span><em>Entität nicht gefunden</em></div>';
@@ -208,8 +215,8 @@ class VitodensCockpitPanel extends HTMLElement {
             ${this._switch("party","Partybetrieb","✦")}
             <div class="rule"></div>
             <div class="heading">PUMPENSTATUS</div>
-            ${this._switch("dhwPump","Speicherladepumpe","♨")}
-            ${this._switch("circulation","Zirkulationspumpe","↻")}
+            ${this._binaryStatus("dhwPump","Speicherladepumpe","♨")}
+            ${this._binaryStatus("circulation","Zirkulationspumpe","↻")}
             <div class="rule"></div>
             <div class="heading">HEIZKURVE</div>
             <div class="control"><span>Neigung</span><strong>${this._state("slope")}</strong></div>
