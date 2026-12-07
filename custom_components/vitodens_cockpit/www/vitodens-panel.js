@@ -416,7 +416,7 @@ class VitodensCockpitPanel extends HTMLElement {
         .page.dark{background:#10151e;color:#e6edf5;color-scheme:dark}
         .page.dark .sub,.page.dark .muted,.page.dark .value small,.page.dark .mini small{color:#9aa9bb}
         .page.dark .nav{color:#aab7c7}
-        .page.dark .nav button:hover,.page.dark .nav button.active{color:#75bfff;border-color:#42a5f5}
+        .page.dark .nav button{background:#25364a;color:#e7edf5}.page.dark .nav button:hover,.page.dark .nav button.active{color:#75bfff;background:#173c34;border-color:#42a5f5}
         .page.dark .tile{background:linear-gradient(145deg,#202c3b,#192331 78%);border-color:#344255;box-shadow:0 3px 10px #0005}
         .page.dark .tile-head{color:#b8c5d5}
         .page.dark .tile-head b{background:#29394b}
@@ -465,9 +465,9 @@ class VitodensCockpitPanel extends HTMLElement {
         .brand{display:flex;align-items:center;gap:13px;font-size:21px;font-weight:650;letter-spacing:-.3px}
         .logo{width:45px;height:45px;border-radius:14px;background:#168f8b;color:#fff;display:grid;place-items:center;font-size:24px}
         .sub{font-size:12px;color:#778294;font-weight:400;margin-top:3px}
-        .nav{display:flex;gap:10px;color:#687386;font-size:14px;font-weight:600}
-        .nav button{border:0;background:transparent;border-radius:0;padding:9px 10px;color:inherit;font:inherit;white-space:nowrap}
-        .nav button:hover,.nav button.active{color:#176b9e;background:transparent;border-bottom:2px solid #1675ad}
+        .nav{display:flex;gap:10px;color:#687386;font-size:14px;font-weight:600;flex-wrap:nowrap;overflow-x:auto;max-width:100%;scrollbar-width:thin}
+        .nav button{border:0;background:#25364a;border-radius:0;padding:12px 16px;color:#e7edf5;font:inherit;white-space:nowrap;flex:0 0 auto}
+        .nav button:hover,.nav button.active{color:#75bfff;background:#173c34;border-bottom:2px solid #42a5f5}
         .page-overview .tiles,.page-overview .body,.page-overview .schedule-panel{display:block}
         .page-heating .tiles,.page-heating #diagnostics,.page-heating .schedule-panel,.page-hotwater .tiles,.page-hotwater #diagnostics,.page-hotwater .schedule-panel,.page-diagnostics .tiles,.page-diagnostics #heating,.page-diagnostics .schedule-panel,.page-schedules .tiles,.page-schedules .body{display:none}
         .page-heating .body,.page-hotwater .body{display:block;margin-top:18px}
@@ -513,7 +513,7 @@ class VitodensCockpitPanel extends HTMLElement {
         .climate-buttons button{font-size:18px;min-width:38px}
         em{font-size:11px;color:#a16a2a;font-style:normal}
         .schedule-panel{margin-top:16px}.schedule-description{font-size:12px;color:#778294;margin-top:-10px;margin-bottom:15px}.schedule-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.schedule-tab.selected{background:#dceef4;border-color:#168f8b;color:#126e70}.schedule-row{display:grid;grid-template-columns:110px minmax(220px,1fr) 100px;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #e9edf2}.schedule-day strong{display:block;font-size:13px}.schedule-day small{display:block;color:#8993a0;font-size:10px;margin-top:3px}.schedule-text-field span{display:block;color:#778294;font-size:10px;margin-bottom:4px}.schedule-text-field input{width:100%;min-width:0;box-sizing:border-box;padding:9px;border:1px solid #d7e0e8;border-radius:9px;background:#fff;color:#202936;font:inherit}.schedule-status{grid-column:2/4;color:#778294;font-size:10px}.schedule-save{padding:8px 10px}.schedule-note{font-size:11px;color:#778294;margin-top:13px}.page.dark .schedule-description,.page.dark .schedule-day small,.page.dark .time-field span,.page.dark .schedule-note{color:#9aa9bb}.page.dark .schedule-row{border-color:#344255}.page.dark .schedule-text-field input{background:#202c3b;border-color:#40536a;color:#e6edf5}.page.dark .schedule-tab.selected{background:#183c45;border-color:#168f8b;color:#9be2e2}.footer{text-align:right;font-size:10px;color:#8993a0;padding:13px 3px}
-        @media(max-width:900px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.body{grid-template-columns:1fr}.nav{display:none}}
+        @media(max-width:900px){header{flex-wrap:wrap}.nav{display:flex;order:3;width:100%;overflow-x:auto;padding-bottom:4px}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.body{grid-template-columns:1fr}}
         @media(max-width:520px){.page{padding:10px}.tiles{gap:8px}.tile{padding:12px}.value{font-size:26px}.panel{padding:14px}.connection{display:none}}
       </style>
       <main class="page page-${this._activePage || "overview"}${this._isDark() ? ' dark' : ''}" id="overview">
@@ -566,7 +566,7 @@ class VitodensCockpitPanel extends HTMLElement {
             <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
           </div>
         </section>
-        ${this._scheduleCard()}\n        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.7.0</div>
+        ${this._scheduleCard()}\n        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.7.1</div>
       </main>`;
     this.shadowRoot.innerHTML = content;
 
