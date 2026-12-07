@@ -4,6 +4,7 @@ class VitodensCockpitPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._history = {};
     this._last = {};
+    this._historyCache = new Map();
   }
 
   set hass(hass) {
@@ -161,13 +162,22 @@ class VitodensCockpitPanel extends HTMLElement {
       this._renderHistoryModal();
       return;
     }
+    const cacheKey = entityId + ":" + active.range;
+    const cached = this._historyCache.get(cacheKey);
+    if (cached && Date.now() - cached.savedAt < 60000) {
+      active.data = cached.data;
+      active.loading = false;
+      active.error = "";
+      this._renderHistoryModal();
+      return;
+    }
     const now = new Date();
     const hours = active.range === "7d" ? 24 * 7 : active.range === "30d" ? 24 * 30 : 24;
     const start = new Date(now.getTime() - hours * 60 * 60 * 1000);
     const path = "history/period/" + encodeURIComponent(start.toISOString()) +
       "?filter_entity_id=" + encodeURIComponent(entityId) +
       "&end_time=" + encodeURIComponent(now.toISOString()) +
-      "&minimal_response";
+      "&minimal_response&no_attributes";
     active.loading = true;
     active.error = "";
     this._renderHistoryModal();
@@ -175,10 +185,17 @@ class VitodensCockpitPanel extends HTMLElement {
       const result = await this._hass.callApi("GET", path);
       if (this._activeHistory !== active) return;
       const states = Array.isArray(result) && Array.isArray(result[0]) ? result[0] : [];
-      active.data = states.map(item => ({
+      let historyData = states.map(item => ({
         value:Number(item.state),
         at:new Date(item.last_changed || item.last_updated).getTime()
       })).filter(item => Number.isFinite(item.value) && Number.isFinite(item.at));
+      // Keep the chart responsive and the cached payload compact on long ranges.
+      if (historyData.length > 300) {
+        const step = (historyData.length - 1) / 299;
+        historyData = Array.from({length:300}, (_, index) => historyData[Math.round(index * step)]);
+      }
+      active.data = historyData;
+      this._historyCache.set(cacheKey, {data:historyData, savedAt:Date.now()});
       active.loading = false;
       if (!active.data.length) active.error = "Home Assistant hat für diesen Zeitraum keine numerischen Verlaufsdaten geliefert.";
     } catch (error) {
@@ -448,7 +465,7 @@ class VitodensCockpitPanel extends HTMLElement {
             <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
           </div>
         </section>
-        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.5.0</div>
+        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.5.1</div>
       </main>`;
     this.shadowRoot.innerHTML = content;
 
