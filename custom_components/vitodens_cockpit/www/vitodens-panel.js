@@ -148,7 +148,7 @@ class VitodensCockpitPanel extends HTMLElement {
   _entityDomains() {
     return {
       status:["sensor"], outside:["sensor"], boiler:["sensor"], power:["sensor"],
-      room:["sensor"], roomClimate:["climate"], flow:["sensor"], dhw:["sensor"],
+      room:["sensor"], roomClimate:["climate"], flow:["sensor"], dhw:["sensor"], dhwOutlet:["sensor"], dhwStatus:["sensor"],
       dhwClimate:["climate"], burner:["binary_sensor"], fault:["binary_sensor","sensor"],
       pump:["sensor"], starts:["sensor"], runtime:["sensor"], eco:["switch","input_boolean"],
       party:["switch","input_boolean"], slope:["number","sensor"], level:["number","sensor"],
