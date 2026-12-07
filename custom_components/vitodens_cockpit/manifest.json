@@ -7,6 +7,6 @@
   "documentation": "https://github.com/mksp1996/vitodens-hacs-dashboard",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/mksp1996/vitodens-hacs-dashboard/issues",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "requirements": []
 }
