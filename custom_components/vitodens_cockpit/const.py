@@ -1,0 +1,5 @@
+"""Constants for Vitodens Cockpit."""
+DOMAIN = "vitodens_cockpit"
+PANEL_TITLE = "Vitodens Cockpit"
+PANEL_ICON = "mdi:radiator"
+PANEL_URL_PATH = "/vitodens-cockpit-static"
