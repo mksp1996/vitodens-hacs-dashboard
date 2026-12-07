@@ -1,74 +1,50 @@
-# Vitodens Cockpit – HACS Lovelace Card
+# Vitodens Cockpit – Home Assistant Integration
 
-Ein eigenständiges Home-Assistant-Dashboard im hellen FRITZ!Box-Cockpit-Stil für Viessmann Vitodens mit ESP32/ESPHome und der `vitohome`-Komponente.
+**Version 1.1.0** · HACS Integration · eigener Sidebar-Eintrag
 
-## Funktionen
+Das Vitodens Cockpit ist jetzt eine vollständige Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Es ist keine Lovelace-Custom-Card und muss nicht als Dashboard-Ressource eingebunden werden.
 
-- Vier farbige Statuskacheln mit Live-Werten und lokalen Mini-Verläufen
-- Heizungsstatus, Brennerstatus und Störungsmeldung
-- Raum-, Kessel-, Vorlauf- und Warmwassertemperaturen
-- Brennerstarts, Betriebsstunden und Pumpendrehzahl
-- Schnellschalter für Spar- und Partybetrieb sowie Pumpenstatus
-- Responsive Darstellung für Desktop, Tablet und Smartphone
-- Entitäten über YAML konfigurierbar
-
-> Die Mini-Verläufe sammeln Werte seit dem Öffnen der Karte im Browser. Für Langzeitverläufe bitte zusätzlich die Home-Assistant-Verlaufskarte oder Recorder-Statistiken verwenden.
+Das Design orientiert sich am FRITZ!Box-Cockpit: hellgrauer Hintergrund, weiße abgerundete Kacheln, dezente Schatten sowie blaue, violette, türkise und orangefarbene Statusakzente.
 
 ## Installation über HACS
 
-1. HACS → Frontend → ⋮ → Benutzerdefinierte Repositories.
-2. Repository-URL eintragen und Kategorie **Dashboard** wählen.
-3. Integration herunterladen.
-4. Home Assistant neu laden bzw. Browser-Cache aktualisieren.
-5. Als Lovelace-Ressource muss die JS-Datei verfügbar sein. HACS registriert sie üblicherweise automatisch; falls nicht, Ressource `/hacsfiles/vitodens-hacs-dashboard/vitodens-cockpit-card.js` als JavaScript-Modul hinzufügen.
+1. HACS → Integrationen → ⋮ → Benutzerdefinierte Repositories.
+2. Repository-URL eintragen: `https://github.com/mksp1996/vitodens-hacs-dashboard`
+3. Kategorie **Integration** auswählen und hinzufügen.
+4. In HACS nach **Vitodens Cockpit** suchen und herunterladen.
+5. Home Assistant vollständig neu starten.
+6. Einstellungen → Geräte & Dienste → Integration hinzufügen → **Vitodens Cockpit**.
+7. Danach erscheint **Vitodens Cockpit** als eigener Eintrag in der linken Seitenleiste.
 
-## Lovelace-Beispiel
+## Manuelle Installation
 
-```yaml
-type: custom:vitodens-cockpit-card
-title: VITODENS COCKPIT
+Den Ordner `custom_components/vitodens_cockpit` nach `<config>/custom_components/vitodens_cockpit` kopieren und Home Assistant neu starten.
 
-outside_temp: sensor.aussentemperatur
-boiler_temp: sensor.kesseltemperatur
-burner_power: sensor.brennerleistung
-flow_temp: sensor.vorlauftemperatur
-room_temp: sensor.ist_raumtemperatur
-room_climate: climate.raumthermostat
-dhw_temp: sensor.warmwasserspeicher_temperatur
-dhw_climate: climate.warmwasserthermostat
-status_entity: sensor.heizstatus
-burner: binary_sensor.brennerstatus
-fault: binary_sensor.heizungsstorung
-pump_speed: sensor.pumpendrehzahl
-starts: sensor.brennerstarts
-runtime: sensor.brenner_betriebsstunden
-heating_mode: select.heizungsbetriebsart
-eco_switch: switch.sparbetrieb
-party_switch: switch.partybetrieb
-heating_curve_slope: number.heizkurve_neigung_einstellen
-heating_curve_level: number.heizkurve_niveau_einstellen
-dhw_pump: binary_sensor.ww_speicherladepumpe
-circulation_pump: binary_sensor.zirkulationspumpe
-```
+## Angezeigte Daten
 
-## Entity IDs prüfen
+- Außen-, Kessel-, Vorlauf-, Raum- und Warmwassertemperatur
+- Brennerleistung, Brennerstatus, Starts und Betriebsstunden
+- Heizstatus und Störungsmeldung
+- Pumpendrehzahl, Speicherlade- und Zirkulationspumpenstatus
+- Heizkurven-Neigung und -Niveau
+- Raum- und Warmwasser-Solltemperatur
 
-Die ESPHome-Namen aus einer YAML-Datei werden in Home Assistant normalerweise in Entity-IDs umgewandelt. Die tatsächlichen IDs können je nach Gerät, Namensänderungen und bereits vorhandenen Entitäten abweichen. Vor der Nutzung alle IDs unter **Einstellungen → Geräte & Dienste → Entitäten** prüfen und bei Bedarf in der Kartenkonfiguration anpassen.
+## Steuerung
 
-## Hinweise zur Steuerung und Sicherheit
+- Sparbetrieb und Partybetrieb werden über die vorhandenen Home-Assistant-Switches geschaltet.
+- Raum- und Warmwasser-Solltemperatur lassen sich mit den Plus-/Minus-Tasten in 0,5-°C-Schritten anpassen.
+- Pumpen sind in der gelieferten ESPHome-Konfiguration Binärsensoren und werden deshalb nur als Status angezeigt; sie werden nicht geschaltet.
 
-- Diese Karte liest Zustände aus Home Assistant und schaltet die konfigurierten `switch`-Entitäten.
-- Die Klima-Sollwerte werden in dieser Version angezeigt; die Sollwertänderung erfolgt über die native Home-Assistant-Klimasteuerung.
-- Die Betriebsart `select` wird in dieser Version angezeigt bzw. für spätere Erweiterung vorbereitet, aber nicht direkt geschaltet.
-- Pumpen-Binärsensoren sind Statusanzeigen. Sie werden nicht geschaltet.
-- Keine Sicherheits-, Brenner- oder Kesselregelung wird durch diese Karte ersetzt. Änderungen an Heizungsparametern nur über die dafür vorgesehene Viessmann-Regelung bzw. verifizierte ESPHome-Register vornehmen.
+## Entity-IDs prüfen
 
-## Entwicklung
+Die Standard-Entity-IDs sind aus der bereitgestellten ESPHome-Konfiguration abgeleitet. Home Assistant kann IDs automatisch anders bilden, insbesondere bei Umlauten, Leerzeichen oder bereits vorhandenen Entitäten. Falls Werte als „—“ oder „Entität nicht gefunden“ erscheinen, die IDs in `custom_components/vitodens_cockpit/www/vitodens-panel.js` in der Methode `_ids()` an die tatsächlichen Entity-IDs anpassen und die Integration neu starten.
 
-```bash
-npm run check
-```
+## Wichtiger Hinweis
 
-## Lizenz
+Die Integration zeigt vorhandene Home-Assistant-Entitäten an und steuert nur die genannten Switch- und Climate-Entitäten. Sie ersetzt keine Viessmann-Sicherheits- oder Kesselregelung. Heizungsparameter und Betriebsarten nur über die dafür vorgesehenen, verifizierten Home-Assistant-/Viessmann-Steuerungen ändern.
 
-MIT
+## Fehlerbehebung
+
+- **Sidebar-Eintrag fehlt:** Prüfen, ob Integration unter Geräte & Dienste eingerichtet wurde; Home Assistant neu starten.
+- **Panel bleibt leer:** Browser hart neu laden (Strg+F5) und Protokolle nach `vitodens_cockpit` durchsuchen.
+- **Einzelne Werte fehlen:** Entity-IDs unter Entwicklerwerkzeuge → Zustände prüfen und mit `_ids()` abgleichen.
