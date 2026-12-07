@@ -5,6 +5,8 @@ class VitodensCockpitPanel extends HTMLElement {
     this._history = {};
     this._last = {};
     this._historyCache = new Map();
+    this._scheduleDraft = {};
+    this._scheduleType = "heating";
   }
 
   set hass(hass) {
@@ -49,6 +51,51 @@ class VitodensCockpitPanel extends HTMLElement {
       dhwPump: "binary_sensor.ww_speicherladepumpe",
       circulation: "binary_sensor.zirkulationspumpe"
     };
+  }
+
+  _scheduleDefinitions() {
+    return {
+      heating: {label:"Heizung", prefix:"Heizzeiten", ids:["text.heizzeiten_montag","text.heizzeiten_dienstag","text.heizzeiten_mittwoch","text.heizzeiten_donnerstag","text.heizzeiten_freitag","text.heizzeiten_samstag","text.heizzeiten_sonntag"]},
+      hotwater: {label:"Warmwasser", prefix:"Warmwasserzeiten", ids:["text.warmwasserzeiten_montag","text.warmwasserzeiten_dienstag","text.warmwasserzeiten_mittwoch","text.warmwasserzeiten_donnerstag","text.warmwasserzeiten_freitag","text.warmwasserzeiten_samstag","text.warmwasserzeiten_sonntag"]},
+      circulation: {label:"Zirkulation", prefix:"Warmwasserzirkulation", ids:["text.warmwasserzirkulation_montag","text.warmwasserzirkulation_dienstag","text.warmwasserzirkulation_mittwoch","text.warmwasserzirkulation_donnerstag","text.warmwasserzirkulation_freitag","text.warmwasserzirkulation_samstag","text.warmwasserzirkulation_sonntag"]}
+    };
+  }
+
+  _scheduleEntity(type, index) {
+    const states = this._hass && this._hass.states || {};
+    const def = this._scheduleDefinitions()[type];
+    if (!def) return undefined;
+    const preferred = def.ids[index];
+    if (states[preferred]) return preferred;
+    const day = ["montag","dienstag","mittwoch","donnerstag","freitag","samstag","sonntag"][index];
+    const tokens = [this._normalize(def.prefix), day];
+    const matches = Object.entries(states).filter(([id, entity]) => id.startsWith("text.") && tokens.every(token => this._normalize(id + " " + ((entity.attributes && entity.attributes.friendly_name) || "")).includes(token)));
+    return matches.length === 1 ? matches[0][0] : undefined;
+  }
+
+  _scheduleValue(type, index) {
+    const id = this._scheduleEntity(type, index);
+    const entity = id && this._hass.states[id];
+    const value = entity && entity.state && !["unknown","unavailable"].includes(entity.state) ? entity.state : "";
+    return this._scheduleDraft[id] !== undefined ? this._scheduleDraft[id] : value;
+  }
+
+  _scheduleCard() {
+    const days = ["Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag","Sonntag"];
+    const types = this._scheduleDefinitions();
+    const selected = this._scheduleType;
+    const def = types[selected];
+    const tabs = Object.entries(types).map(([key,item]) => `<button class="schedule-tab ${selected === key ? "selected" : ""}" data-schedule-type="${key}">${item.label}</button>`).join("");
+    const rows = days.map((day,index) => {
+      const id = this._scheduleEntity(selected,index);
+      const raw = this._scheduleValue(selected,index);
+      const match = raw.match(/^(\\d{2}):(\\d{2})-(\\d{2}):(\\d{2})$/);
+      const start = match ? `${match[1]}:${match[2]}` : "";
+      const end = match ? `${match[3]}:${match[4]}` : "";
+      const valid = !!id && !!match;
+      return `<div class="schedule-row"><div class="schedule-day"><strong>${day}</strong><small>${id ? (this._hass.states[id].state || "Kein Wert") : "Entität nicht gefunden"}</small></div><label class="time-field"><span>Von</span><input type="time" data-schedule-input="${id || ""}" data-part="start" value="${start}" ${id ? "" : "disabled"}></label><label class="time-field"><span>Bis</span><input type="time" data-schedule-input="${id || ""}" data-part="end" value="${end}" ${id ? "" : "disabled"}></label><button class="schedule-save" data-schedule-save="${id || ""}" ${valid ? "" : "disabled"}>Speichern</button></div>`;
+    }).join("");
+    return `<section class="panel schedule-panel" id="schedules"><div class="schedule-heading"><div><div class="heading">WOCHENZEITPLÄNE</div><div class="schedule-description">Schaltzeiten direkt in den ESPHome-Text-Entitäten bearbeiten</div></div></div><div class="schedule-tabs">${tabs}</div><div class="schedule-rows">${rows}</div><div class="schedule-note">Pro Tag ein Zeitfenster im Format HH:MM-HH:MM. Änderungen werden direkt an die jeweilige Text-Entität gesendet.</div></section>`;
   }
 
   _entityDomains() {
@@ -412,14 +459,14 @@ class VitodensCockpitPanel extends HTMLElement {
         .climate-buttons{display:flex;gap:6px}
         .climate-buttons button{font-size:18px;min-width:38px}
         em{font-size:11px;color:#a16a2a;font-style:normal}
-        .footer{text-align:right;font-size:10px;color:#8993a0;padding:13px 3px}
+        .schedule-panel{margin-top:16px}.schedule-description{font-size:12px;color:#778294;margin-top:-10px;margin-bottom:15px}.schedule-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.schedule-tab.selected{background:#dceef4;border-color:#168f8b;color:#126e70}.schedule-row{display:grid;grid-template-columns:minmax(110px,1fr) 110px 110px 100px;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #e9edf2}.schedule-day strong{display:block;font-size:13px}.schedule-day small{display:block;color:#8993a0;font-size:10px;margin-top:3px}.time-field span{display:block;color:#778294;font-size:10px;margin-bottom:4px}.time-field input{width:100%;min-width:0;padding:8px;border:1px solid #d7e0e8;border-radius:9px;background:#fff;color:#202936;font:inherit}.schedule-save{padding:8px 10px}.schedule-note{font-size:11px;color:#778294;margin-top:13px}.page.dark .schedule-description,.page.dark .schedule-day small,.page.dark .time-field span,.page.dark .schedule-note{color:#9aa9bb}.page.dark .schedule-row{border-color:#344255}.page.dark .time-field input{background:#202c3b;border-color:#40536a;color:#e6edf5}.page.dark .schedule-tab.selected{background:#183c45;border-color:#168f8b;color:#9be2e2}.footer{text-align:right;font-size:10px;color:#8993a0;padding:13px 3px}
         @media(max-width:900px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.body{grid-template-columns:1fr}.nav{display:none}}
         @media(max-width:520px){.page{padding:10px}.tiles{gap:8px}.tile{padding:12px}.value{font-size:26px}.panel{padding:14px}.connection{display:none}}
       </style>
       <main class="page${this._isDark() ? ' dark' : ''}" id="overview">
         <header>
           <div class="brand"><div class="logo">♨</div><div>VITODENS COCKPIT<div class="sub">Viessmann Vitodens · ESP32 / ESPHome</div></div></div>
-          <nav class="nav" aria-label="Cockpit-Navigation"><button class="active" data-section="overview">⌂ Übersicht</button><button data-section="heating">♨ Heizung</button><button data-section="hotwater">◉ Warmwasser</button><button data-section="diagnostics">▤ Diagnose</button></nav>
+          <nav class="nav" aria-label="Cockpit-Navigation"><button class="active" data-section="overview">⌂ Übersicht</button><button data-section="heating">♨ Heizung</button><button data-section="hotwater">◉ Warmwasser</button><button data-section="diagnostics">▤ Diagnose</button><button data-section="schedules">◷ Zeitpläne</button></nav>
           <div class="connection">● Home Assistant verbunden</div>
         </header>
         <section class="tiles">
@@ -465,7 +512,7 @@ class VitodensCockpitPanel extends HTMLElement {
             <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
           </div>
         </section>
-        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.5.1</div>
+        ${this._scheduleCard()}\n        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.6.0</div>
       </main>`;
     this.shadowRoot.innerHTML = content;
 
@@ -476,6 +523,35 @@ class VitodensCockpitPanel extends HTMLElement {
         this.shadowRoot.querySelectorAll("[data-section]").forEach(item => item.classList.toggle("active", item === button));
       });
     });
+    this.shadowRoot.querySelectorAll("[data-schedule-type]").forEach(button => button.addEventListener("click", () => { this._scheduleType = button.dataset.scheduleType; this._render(); }));
+    this.shadowRoot.querySelectorAll("[data-schedule-input]").forEach(input => input.addEventListener("input", () => {
+      const id = input.dataset.scheduleInput;
+      const current = this._scheduleDraft[id] !== undefined ? this._scheduleDraft[id] : ((this._hass.states[id] && this._hass.states[id].state) || "");
+      const parsed = current.match(/^(\\d{2}:\\d{2})-(\\d{2}:\\d{2})$/);
+      const start = input.dataset.part === "start" ? input.value : (parsed ? parsed[1] : "");
+      const end = input.dataset.part === "end" ? input.value : (parsed ? parsed[2] : "");
+      this._scheduleDraft[id] = start && end ? `${start}-${end}` : "";
+      const row = input.closest(".schedule-row");
+      const save = row && row.querySelector("[data-schedule-save]");
+      if (save) save.disabled = !(start && end && start < end);
+    }));
+    this.shadowRoot.querySelectorAll("[data-schedule-save]").forEach(button => button.addEventListener("click", async () => {
+      const id = button.dataset.scheduleSave;
+      const value = this._scheduleDraft[id];
+      if (!id || !value || !/^\\d{2}:\\d{2}-\\d{2}:\\d{2}$/.test(value)) return;
+      const [start,end] = value.split("-");
+      if (start >= end) return;
+      button.disabled = true;
+      try {
+        await this._hass.callService("text", "set_value", {entity_id:id, value});
+        delete this._scheduleDraft[id];
+      } catch (error) {
+        console.error("Vitodens Cockpit: Zeitplan konnte nicht gespeichert werden", error);
+      } finally {
+        button.disabled = false;
+        this._render();
+      }
+    }));
     this.shadowRoot.querySelectorAll("[data-history-key]").forEach((item) => {
       const open = () => this._openHistory(item.dataset.historyKey, item.dataset.historyTitle, item.dataset.historyColor);
       item.addEventListener("click", open);
