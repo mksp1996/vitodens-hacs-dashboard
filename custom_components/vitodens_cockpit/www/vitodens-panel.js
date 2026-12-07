@@ -17,6 +17,14 @@ class VitodensCockpitPanel extends HTMLElement {
     this._render();
   }
 
+  _isDark() {
+    const themes = this._hass && this._hass.themes;
+    if (themes && typeof themes.darkMode === "boolean") return themes.darkMode;
+    return typeof window !== "undefined" && window.matchMedia
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : false;
+  }
+
   _ids() {
     return {
       status: "sensor.heizstatus",
@@ -198,7 +206,29 @@ class VitodensCockpitPanel extends HTMLElement {
       <style>
         :host{display:block;color:#202936;font-family:Roboto,"Segoe UI",Arial,sans-serif}
         *{box-sizing:border-box}
-        .page{background:#f3f5f8;min-height:100vh;padding:22px;max-width:1800px;margin:0 auto}
+        .page{background:#f3f5f8;min-height:100vh;padding:22px;max-width:1800px;margin:0 auto;color:#202936;transition:background .2s,color .2s}
+        .page.dark{background:#10151e;color:#e6edf5;color-scheme:dark}
+        .page.dark .sub,.page.dark .muted,.page.dark .value small,.page.dark .mini small{color:#9aa9bb}
+        .page.dark .nav{color:#aab7c7}
+        .page.dark .nav button:hover,.page.dark .nav button.active{color:#75bfff;border-color:#42a5f5}
+        .page.dark .tile{background:linear-gradient(145deg,#202c3b,#192331 78%);border-color:#344255;box-shadow:0 3px 10px #0005}
+        .page.dark .tile-head{color:#b8c5d5}
+        .page.dark .tile-head b{background:#29394b}
+        .page.dark .panel{background:#1a2431;border-color:#344255;box-shadow:0 3px 10px #0003}
+        .page.dark .heading{color:#b6c4d5}
+        .page.dark .mini{background:#202c3b;border-color:#344255}
+        .page.dark .mini label,.page.dark .climate label{color:#9aabc0}
+        .page.dark .rule{background:#344255}
+        .page.dark .spark{border-color:#3a4b60}
+        .page.dark button{background:#263548;border-color:#40536a;color:#dce7f3}
+        .page.dark button.active{background:#183c32;border-color:#28634e;color:#8ce0b4}
+        .page.dark .pill{background:#183c32;color:#8ce0b4}
+        .page.dark .pill.bad{background:#492b30;color:#ffaaa5}
+        .page.dark .dot{background:#43bd7b;box-shadow:0 0 0 4px #244536}
+        .page.dark .dot.bad{background:#f07167;box-shadow:0 0 0 4px #4a2d32}
+        .page.dark .connection{background:#183c32;color:#8ce0b4}
+        .page.dark em{color:#e7b66e}
+        .page.dark .footer{color:#8292a7}
         header{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:0 2px 20px}
         .brand{display:flex;align-items:center;gap:13px;font-size:21px;font-weight:650;letter-spacing:-.3px}
         .logo{width:45px;height:45px;border-radius:14px;background:#168f8b;color:#fff;display:grid;place-items:center;font-size:24px}
@@ -246,7 +276,7 @@ class VitodensCockpitPanel extends HTMLElement {
         @media(max-width:900px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.body{grid-template-columns:1fr}.nav{display:none}}
         @media(max-width:520px){.page{padding:10px}.tiles{gap:8px}.tile{padding:12px}.value{font-size:26px}.panel{padding:14px}.connection{display:none}}
       </style>
-      <main class="page" id="overview">
+      <main class="page${this._isDark() ? ' dark' : ''}" id="overview">
         <header>
           <div class="brand"><div class="logo">♨</div><div>VITODENS COCKPIT<div class="sub">Viessmann Vitodens · ESP32 / ESPHome</div></div></div>
           <nav class="nav" aria-label="Cockpit-Navigation"><button class="active" data-section="overview">⌂ Übersicht</button><button data-section="heating">♨ Heizung</button><button data-section="hotwater">◉ Warmwasser</button><button data-section="diagnostics">▤ Diagnose</button></nav>
@@ -295,7 +325,7 @@ class VitodensCockpitPanel extends HTMLElement {
             <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
           </div>
         </section>
-        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.2.1</div>
+        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.3.0</div>
       </main>`;
     this.shadowRoot.innerHTML = content;
 
