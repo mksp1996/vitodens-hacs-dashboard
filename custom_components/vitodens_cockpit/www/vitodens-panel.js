@@ -12,6 +12,10 @@ class VitodensCockpitPanel extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     this._remember();
+    // Home Assistant sends frequent state updates. Rebuilding the shadow DOM
+    // while a native time input is open closes its picker and loses focus.
+    const active = this.shadowRoot && this.shadowRoot.activeElement;
+    if (active && active.matches && active.matches("[data-schedule-input]")) return;
     this._render();
   }
 
