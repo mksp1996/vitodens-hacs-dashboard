@@ -65,48 +65,33 @@ class VitodensCockpitPanel extends HTMLElement {
     const states = this._hass && this._hass.states || {};
     const def = this._scheduleDefinitions()[type];
     if (!def) return undefined;
-    const preferred = def.ids[index];
-    if (states[preferred]) return preferred;
-    const days = [
-      ["montag","mo"], ["dienstag","di"], ["mittwoch","mi"],
-      ["donnerstag","do"], ["freitag","fr"], ["samstag","sa"], ["sonntag","so"]
-    ];
-    const dayNames = days[index] || [];
-    const categoryNames = type === "heating"
-      ? ["heizzeiten","heizzeit","heizung zeit","heizung schaltzeit","heizplan","heizprogramm"]
-      : type === "hotwater"
-        ? ["warmwasserzeiten","warmwasser zeit","ww zeiten","ww zeit","warmwasserplan"]
-        : ["warmwasserzirkulation","zirkulationszeiten","zirkulation zeit","zirkulation","zirkulationsplan"];
-    // Do not assume the ESPHome text entity's HA domain or generated entity_id.
-    // The device's friendly_name is often the most reliable identifier.
-    const candidates = Object.entries(states);
-    const scored = candidates.map(([id, entity]) => {
-      const raw = this._normalize(id + " " + ((entity.attributes && entity.attributes.friendly_name) || ""));
-      const words = raw.split(" ");
-      const dayMatch = dayNames.some(day => words.includes(day));
-      if (!dayMatch) return {id, score:0};
-      const hasDhw = words.includes("warmwasser") || words.includes("ww");
-      const hasCirculation = words.includes("zirkulation") || words.includes("zirkulations");
-      if (type === "heating" && (hasDhw || hasCirculation)) return {id,score:0};
-      if (type === "hotwater" && (!hasDhw || hasCirculation)) return {id,score:0};
-      if (type === "circulation" && !hasCirculation) return {id,score:0};
-      let categoryScore = 0;
-      categoryNames.forEach(name => {
-        const normalized = this._normalize(name);
-        if (raw.includes(normalized)) categoryScore = Math.max(categoryScore, normalized.length);
-      });
-      if (!categoryScore && type === "heating" && (words.some(word => word.startsWith("heiz")) || words.includes("heizung")) && words.some(word => word.startsWith("zeit") || word.includes("zeitplan") || word.includes("schalt"))) categoryScore = 8;
-      if (!categoryScore && type === "hotwater" && hasDhw && words.some(word => word.startsWith("zeit") || word.includes("zeitplan"))) categoryScore = 8;
-      if (!categoryScore && type === "circulation" && hasCirculation && words.some(word => word.startsWith("zeit") || word.includes("zeitplan"))) categoryScore = 8;
-      // Exact expected ESPHome label with any HA domain is a strong match.
-      if (raw.includes(this._normalize(def.prefix)) && dayMatch) categoryScore = Math.max(categoryScore, 20);
-      return {id, score:categoryScore};
-    }).filter(item => item.score > 0).sort((a,b) => b.score-a.score);
-    if (!scored.length) return undefined;
-    if (scored.length > 1 && scored[0].score === scored[1].score) return undefined;
-    return scored[0].id;
+    const day = ["Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag","Sonntag"][index];
+    const expected = this._normalize(def.prefix + " " + day);
+    const expectedId = expected.replace(/\s+/g, "_");
+    const entries = Object.entries(states);
+    // ESPHome's YAML labels are the source of truth. Match the complete label
+    // at the end of the HA friendly name or entity_id, allowing device prefixes.
+    const exact = entries.filter(([id, entity]) => {
+      const friendly = this._normalize(entity.attributes && entity.attributes.friendly_name || "");
+      const normalizedId = this._normalize(id).replace(/\s+/g, "_");
+      return friendly === expected || friendly.endsWith(" " + expected) || normalizedId.endsWith("." + expectedId) || normalizedId.endsWith("_" + expectedId);
+    });
+    if (exact.length === 1) return exact[0][0];
+    if (exact.length > 1) {
+      const textEntities = exact.filter(([id]) => id.startsWith("text."));
+      if (textEntities.length === 1) return textEntities[0][0];
+      return undefined;
+    }
+    // Fallback: accept the exact YAML phrase anywhere in the friendly name/ID,
+    // but only if it resolves to one entity.
+    const loose = entries.filter(([id, entity]) => {
+      const haystack = this._normalize(id + " " + (entity.attributes && entity.attributes.friendly_name || ""));
+      return haystack.includes(expected);
+    });
+    if (loose.length === 1) return loose[0][0];
+    const textLoose = loose.filter(([id]) => id.startsWith("text."));
+    return textLoose.length === 1 ? textLoose[0][0] : undefined;
   }
-
   _scheduleValue(type, index) {
     const id = this._scheduleEntity(type, index);
     const entity = id && this._hass.states[id];
