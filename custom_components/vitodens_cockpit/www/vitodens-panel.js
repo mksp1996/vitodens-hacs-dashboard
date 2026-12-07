@@ -89,7 +89,7 @@ class VitodensCockpitPanel extends HTMLElement {
     const rows = days.map((day,index) => {
       const id = this._scheduleEntity(selected,index);
       const raw = this._scheduleValue(selected,index);
-      const match = raw.match(/^(\\d{2}):(\\d{2})-(\\d{2}):(\\d{2})$/);
+      const match = raw.match(/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/);
       const start = match ? `${match[1]}:${match[2]}` : "";
       const end = match ? `${match[3]}:${match[4]}` : "";
       const valid = !!id && !!match;
@@ -527,7 +527,7 @@ class VitodensCockpitPanel extends HTMLElement {
     this.shadowRoot.querySelectorAll("[data-schedule-input]").forEach(input => input.addEventListener("input", () => {
       const id = input.dataset.scheduleInput;
       const current = this._scheduleDraft[id] !== undefined ? this._scheduleDraft[id] : ((this._hass.states[id] && this._hass.states[id].state) || "");
-      const parsed = current.match(/^(\\d{2}:\\d{2})-(\\d{2}:\\d{2})$/);
+      const parsed = current.match(/^(\d{2}:\d{2})-(\d{2}:\d{2})$/);
       const start = input.dataset.part === "start" ? input.value : (parsed ? parsed[1] : "");
       const end = input.dataset.part === "end" ? input.value : (parsed ? parsed[2] : "");
       this._scheduleDraft[id] = start && end ? `${start}-${end}` : "";
@@ -538,7 +538,7 @@ class VitodensCockpitPanel extends HTMLElement {
     this.shadowRoot.querySelectorAll("[data-schedule-save]").forEach(button => button.addEventListener("click", async () => {
       const id = button.dataset.scheduleSave;
       const value = this._scheduleDraft[id];
-      if (!id || !value || !/^\\d{2}:\\d{2}-\\d{2}:\\d{2}$/.test(value)) return;
+      if (!id || !value || !/^\d{2}:\d{2}-\d{2}:\d{2}$/.test(value)) return;
       const [start,end] = value.split("-");
       if (start >= end) return;
       button.disabled = true;
