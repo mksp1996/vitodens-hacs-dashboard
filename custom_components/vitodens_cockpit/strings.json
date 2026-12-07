@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Vitodens Cockpit",
+        "description": "Fügt das Vitodens-Cockpit als eigene Seite in der Home-Assistant-Seitenleiste hinzu."
+      }
+    },
+    "abort": {
+      "already_configured": "Vitodens Cockpit ist bereits eingerichtet."
+    }
+  }
+}
