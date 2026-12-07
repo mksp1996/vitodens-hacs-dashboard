@@ -1,24 +1,21 @@
 # Vitodens Cockpit – Home Assistant Integration
 
-**Version 1.1.0** · HACS Integration · eigener Sidebar-Eintrag
+**Version 1.1.1** · HACS Integration · eigener Sidebar-Eintrag
 
-Das Vitodens Cockpit ist jetzt eine vollständige Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Es ist keine Lovelace-Custom-Card und muss nicht als Dashboard-Ressource eingebunden werden.
+Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Es ist keine Lovelace-Custom-Card und benötigt keine manuelle Dashboard-Ressource.
 
-Das Design orientiert sich am FRITZ!Box-Cockpit: hellgrauer Hintergrund, weiße abgerundete Kacheln, dezente Schatten sowie blaue, violette, türkise und orangefarbene Statusakzente.
+## Installation / Update
 
-## Installation über HACS
+1. HACS → Integrationen → Vitodens Cockpit → Update auf **1.1.1**.
+2. Home Assistant vollständig neu starten.
+3. Falls das Panel weiterhin leer bleibt: Browser hart neu laden (Strg+F5) bzw. App vollständig schließen und erneut öffnen.
+4. Einstellungen → Geräte & Dienste → Vitodens Cockpit prüfen, ob die Integration geladen ist.
 
-1. HACS → Integrationen → ⋮ → Benutzerdefinierte Repositories.
-2. Repository-URL eintragen: `https://github.com/mksp1996/vitodens-hacs-dashboard`
-3. Kategorie **Integration** auswählen und hinzufügen.
-4. In HACS nach **Vitodens Cockpit** suchen und herunterladen.
-5. Home Assistant vollständig neu starten.
-6. Einstellungen → Geräte & Dienste → Integration hinzufügen → **Vitodens Cockpit**.
-7. Danach erscheint **Vitodens Cockpit** als eigener Eintrag in der linken Seitenleiste.
+Bei einer Neuinstallation: HACS → Integrationen → ⋮ → Benutzerdefinierte Repositories. URL `https://github.com/mksp1996/vitodens-hacs-dashboard`, Kategorie **Integration**.
 
-## Manuelle Installation
+## Was wurde in 1.1.1 korrigiert?
 
-Den Ordner `custom_components/vitodens_cockpit` nach `<config>/custom_components/vitodens_cockpit` kopieren und Home Assistant neu starten.
+Die Integration deklariert jetzt explizit ihre Home-Assistant-Abhängigkeiten `http`, `frontend` und `panel_custom`. Diese werden vor dem Registrieren der eigenen Seitenleiste geladen.
 
 ## Angezeigte Daten
 
@@ -32,19 +29,15 @@ Den Ordner `custom_components/vitodens_cockpit` nach `<config>/custom_components
 ## Steuerung
 
 - Sparbetrieb und Partybetrieb werden über die vorhandenen Home-Assistant-Switches geschaltet.
-- Raum- und Warmwasser-Solltemperatur lassen sich mit den Plus-/Minus-Tasten in 0,5-°C-Schritten anpassen.
-- Pumpen sind in der gelieferten ESPHome-Konfiguration Binärsensoren und werden deshalb nur als Status angezeigt; sie werden nicht geschaltet.
+- Raum- und Warmwasser-Solltemperatur lassen sich mit Plus/Minus in 0,5-°C-Schritten anpassen.
+- Pumpen-Binärsensoren werden nur als Status angezeigt.
 
 ## Entity-IDs prüfen
 
-Die Standard-Entity-IDs sind aus der bereitgestellten ESPHome-Konfiguration abgeleitet. Home Assistant kann IDs automatisch anders bilden, insbesondere bei Umlauten, Leerzeichen oder bereits vorhandenen Entitäten. Falls Werte als „—“ oder „Entität nicht gefunden“ erscheinen, die IDs in `custom_components/vitodens_cockpit/www/vitodens-panel.js` in der Methode `_ids()` an die tatsächlichen Entity-IDs anpassen und die Integration neu starten.
+Die Standard-Entity-IDs sind Beispiele und können von deinen tatsächlichen Home-Assistant-IDs abweichen. Fehlende Werte erscheinen als „—“ bzw. „Entität nicht gefunden“. Die Zuordnung steht in `custom_components/vitodens_cockpit/www/vitodens-panel.js` in der Methode `_ids()`.
 
-## Wichtiger Hinweis
+## Fehlerdiagnose
 
-Die Integration zeigt vorhandene Home-Assistant-Entitäten an und steuert nur die genannten Switch- und Climate-Entitäten. Sie ersetzt keine Viessmann-Sicherheits- oder Kesselregelung. Heizungsparameter und Betriebsarten nur über die dafür vorgesehenen, verifizierten Home-Assistant-/Viessmann-Steuerungen ändern.
+Wenn die Seite weiterhin leer bleibt, bitte die Protokolle unter Einstellungen → System → Protokolle nach `vitodens_cockpit`, `panel_custom` oder JavaScript-Fehlern prüfen. Auch die Browser-Konsole (F12) zeigt, ob `vitodens-panel.js` geladen wird.
 
-## Fehlerbehebung
-
-- **Sidebar-Eintrag fehlt:** Prüfen, ob Integration unter Geräte & Dienste eingerichtet wurde; Home Assistant neu starten.
-- **Panel bleibt leer:** Browser hart neu laden (Strg+F5) und Protokolle nach `vitodens_cockpit` durchsuchen.
-- **Einzelne Werte fehlen:** Entity-IDs unter Entwicklerwerkzeuge → Zustände prüfen und mit `_ids()` abgleichen.
+Die Integration ersetzt keine Viessmann-Sicherheits- oder Kesselregelung.
