@@ -146,46 +146,103 @@ class VitodensCockpitPanel extends HTMLElement {
     });
   }
 
-  _openHistory(key, title, color) {
-    this._activeHistory = {key, title, color};
+  async _openHistory(key, title, color, range = "24h") {
+    const active = {key, title, color, range, data:[], loading:true, error:""};
+    this._activeHistory = active;
+    this._renderHistoryModal();
+    await this._loadHistory(active);
+  }
+
+  async _loadHistory(active) {
+    const entityId = this._resolvedId(active.key);
+    if (!entityId) {
+      active.loading = false;
+      active.error = "Für diesen Messwert wurde keine Entität gefunden.";
+      this._renderHistoryModal();
+      return;
+    }
+    const now = new Date();
+    const hours = active.range === "7d" ? 24 * 7 : active.range === "30d" ? 24 * 30 : 24;
+    const start = new Date(now.getTime() - hours * 60 * 60 * 1000);
+    const path = "history/period/" + encodeURIComponent(start.toISOString()) +
+      "?filter_entity_id=" + encodeURIComponent(entityId) +
+      "&end_time=" + encodeURIComponent(now.toISOString()) +
+      "&minimal_response";
+    active.loading = true;
+    active.error = "";
+    this._renderHistoryModal();
+    try {
+      const result = await this._hass.callApi("GET", path);
+      if (this._activeHistory !== active) return;
+      const states = Array.isArray(result) && Array.isArray(result[0]) ? result[0] : [];
+      active.data = states.map(item => ({
+        value:Number(item.state),
+        at:new Date(item.last_changed || item.last_updated).getTime()
+      })).filter(item => Number.isFinite(item.value) && Number.isFinite(item.at));
+      active.loading = false;
+      if (!active.data.length) active.error = "Home Assistant hat für diesen Zeitraum keine numerischen Verlaufsdaten geliefert.";
+    } catch (error) {
+      if (this._activeHistory !== active) return;
+      active.loading = false;
+      active.error = "Der Sensorverlauf konnte nicht geladen werden. Prüfe, ob die Recorder-Integration den Sensor aufzeichnet.";
+      console.error("Vitodens Cockpit: Fehler beim Laden des Sensorverlaufs", error);
+    }
     this._renderHistoryModal();
   }
 
   _renderHistoryModal() {
     if (!this._activeHistory || !this.shadowRoot) return;
-    const {key, title, color} = this._activeHistory;
+    const active = this._activeHistory;
+    const {key, title, color, range} = active;
     const entity = this._entity(key);
-    const points = this._history[key] || [];
-    const values = points.map(point => point.value);
+    const data = active.data || [];
+    const values = data.map(point => point.value);
     const current = values.length ? values[values.length - 1] : Number(this._state(key, "NaN"));
     const unit = this._unit(key, key === "power" ? "%" : "°C");
     const fmt = value => Number(value).toLocaleString("de-DE", {maximumFractionDigits:1});
     const min = values.length ? Math.min(...values) : current;
     const max = values.length ? Math.max(...values) : current;
-    const spread = (max - min) || Math.max(Math.abs(max) * 0.05, 1);
-    const poly = values.map((value,index) => {
-      const x = values.length < 2 ? 50 : index / (values.length - 1) * 100;
-      const y = 90 - ((value - min) / spread) * 75;
+    const span = (max - min) || Math.max(Math.abs(max) * 0.05, 1);
+    const poly = data.map((point,index) => {
+      const x = data.length < 2 ? 50 : index / (data.length - 1) * 100;
+      const y = 90 - ((point.value - min) / span) * 75;
       return x + "," + y;
     }).join(" ");
-    const modal = document.createElement("div");
-    modal.className = "history-backdrop" + (this._isDark() ? " dark" : "");
-    modal.innerHTML = '<section class="history-dialog" role="dialog" aria-modal="true"><header class="history-head"><div><div class="history-kicker">EIGENER LIVE-VERLAUF</div><h2>' + title + '</h2><div class="history-sub">' + (entity ? (entity.attributes.friendly_name || this._resolvedId(key)) : "Entität nicht verfügbar") + '</div></div><button class="history-close" aria-label="Schließen">×</button></header><div class="history-current"><strong>' + (Number.isFinite(current) ? fmt(current) : "—") + ' <small>' + unit + '</small></strong><span>' + points.length + ' Messpunkte seit Öffnen des Cockpits</span></div><div class="history-chart">' + (values.length > 1 ? '<svg viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="0" y1="90" x2="100" y2="90"/><polyline points="' + poly + '"/></svg>' : '<div class="history-empty">Der eigene Verlauf füllt sich, sobald weitere Messwerte eintreffen.</div>') + '</div><div class="history-stats"><div><span>MINIMUM</span><strong>' + (Number.isFinite(min) ? fmt(min) + " " + unit : "—") + '</strong></div><div><span>MAXIMUM</span><strong>' + (Number.isFinite(max) ? fmt(max) + " " + unit : "—") + '</strong></div><div><span>MESSPUNKTE</span><strong>' + points.length + '</strong></div></div><footer class="history-foot">Maximal 180 Messpunkte · wird während dieser Sitzung gesammelt</footer></section>';
+    const backdrop = document.createElement("div");
+    backdrop.className = "history-backdrop" + (this._isDark() ? " dark" : "");
+    const chart = active.loading
+      ? '<div class="history-empty">Lade Sensorverlauf aus Home Assistant …</div>'
+      : active.error
+        ? '<div class="history-empty">' + active.error + '</div>'
+        : data.length > 1
+          ? '<svg viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="0" y1="90" x2="100" y2="90"/><polyline points="' + poly + '"/></svg>'
+          : '<div class="history-empty">Zu wenige Messpunkte für ein Diagramm.</div>';
+    backdrop.innerHTML = '<section class="history-dialog" role="dialog" aria-modal="true"><header class="history-head"><div><div class="history-kicker">HOME ASSISTANT · RECORDER</div><h2>' + title + '</h2><div class="history-sub">' + (entity ? (entity.attributes.friendly_name || this._resolvedId(key)) : "Entität nicht verfügbar") + '</div></div><button class="history-close" aria-label="Schließen">×</button></header><div class="history-range"><button data-range="24h" class="' + (range === "24h" ? "selected" : "") + '">24 Stunden</button><button data-range="7d" class="' + (range === "7d" ? "selected" : "") + '">7 Tage</button><button data-range="30d" class="' + (range === "30d" ? "selected" : "") + '">30 Tage</button></div><div class="history-current"><strong>' + (Number.isFinite(current) ? fmt(current) : "—") + ' <small>' + unit + '</small></strong><span>' + (active.loading ? "Verlauf wird geladen …" : data.length + " gespeicherte Messpunkte") + '</span></div><div class="history-chart" style="--history-accent:' + color + '">' + chart + '</div><div class="history-stats"><div><span>MINIMUM</span><strong>' + (values.length ? fmt(min) + " " + unit : "—") + '</strong></div><div><span>MAXIMUM</span><strong>' + (values.length ? fmt(max) + " " + unit : "—") + '</strong></div><div><span>MESSPUNKTE</span><strong>' + data.length + '</strong></div></div><footer class="history-foot">Historische Messwerte aus Home Assistant Recorder · Zeiträume werden direkt aus der Sensorhistorie geladen</footer></section>';
     const close = () => {
       this._activeHistory = null;
-      modal.remove();
+      backdrop.remove();
     };
-    modal.addEventListener("click", event => { if (event.target === modal) close(); });
-    modal.querySelector(".history-close").addEventListener("click", close);
+    backdrop.addEventListener("click", event => { if (event.target === backdrop) close(); });
+    backdrop.querySelector(".history-close").addEventListener("click", close);
+    backdrop.querySelectorAll("[data-range]").forEach(button => {
+      button.addEventListener("click", () => {
+        if (button.dataset.range === active.range) return;
+        active.range = button.dataset.range;
+        active.data = [];
+        active.loading = true;
+        this._loadHistory(active);
+      });
+    });
     const onKey = event => {
-      if (event.key === "Escape" && this._activeHistory) {
+      if (event.key === "Escape" && this._activeHistory === active) {
         close();
         document.removeEventListener("keydown", onKey);
       }
     };
     document.addEventListener("keydown", onKey);
-    this.shadowRoot.appendChild(modal);
-    modal.querySelector(".history-close").focus();
+    this.shadowRoot.querySelectorAll(".history-backdrop").forEach(node => node.remove());
+    this.shadowRoot.appendChild(backdrop);
+    backdrop.querySelector(".history-close").focus();
   }
   _spark(key, color) {
     const values = this._history[key] || [];
@@ -276,12 +333,14 @@ class VitodensCockpitPanel extends HTMLElement {
         .history-kicker{font-size:10px;font-weight:700;letter-spacing:1px;color:#168f8b}
         .history-head h2{margin:5px 0;font-size:23px}.history-sub,.history-foot{font-size:12px;color:#77879a}
         .history-close{font-size:25px;line-height:1;padding:5px 11px}
-        .history-current{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:26px 0 12px}
+        .history-range{display:flex;gap:8px;margin-top:18px}.history-range button{font-size:12px;padding:7px 12px}.history-range button.selected{background:#dceef4;border-color:#168f8b;color:#126e70}
+        .history-backdrop.dark .history-range button.selected{background:#183c45;border-color:#168f8b;color:#9be2e2}
+        .history-current{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:18px 0 12px}
         .history-current strong{font-size:34px;font-weight:450}.history-current small{font-size:15px;color:#77879a}
         .history-current span{font-size:12px;color:#77879a}
         .history-chart{height:240px;border:1px solid #e4eaf0;border-radius:15px;padding:14px;background:linear-gradient(180deg,#168f8b0b,transparent)}
         .history-chart svg{width:100%;height:100%;overflow:visible}.history-chart line{stroke:#d9e2eb;stroke-width:.7;stroke-dasharray:2 2}
-        .history-chart polyline{fill:none;stroke:#168f8b;stroke-width:1.8;vector-effect:non-scaling-stroke;stroke-linecap:round;stroke-linejoin:round}
+        .history-chart polyline{fill:none;stroke:var(--history-accent,#168f8b);stroke-width:1.8;vector-effect:non-scaling-stroke;stroke-linecap:round;stroke-linejoin:round}
         .history-empty{height:100%;display:grid;place-items:center;text-align:center;color:#77879a;font-size:13px}
         .history-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
         .history-stats div{padding:13px;border-radius:12px;background:#f4f7fa}
@@ -389,7 +448,7 @@ class VitodensCockpitPanel extends HTMLElement {
             <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
           </div>
         </section>
-        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.4.1</div>
+        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.5.0</div>
       </main>`;
     this.shadowRoot.innerHTML = content;
 
