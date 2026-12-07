@@ -1,0 +1,9 @@
+{
+  "name": "vitodens-cockpit-card",
+  "version": "1.0.0",
+  "description": "FRITZ!Box-Cockpit-inspiriertes Heizungsdashboard für Viessmann Vitodens und ESPHome",
+  "license": "MIT",
+  "scripts": {
+    "check": "node --check vitodens-cockpit-card.js"
+  }
+}
