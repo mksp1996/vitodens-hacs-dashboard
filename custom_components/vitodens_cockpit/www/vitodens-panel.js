@@ -67,10 +67,37 @@ class VitodensCockpitPanel extends HTMLElement {
     if (!def) return undefined;
     const preferred = def.ids[index];
     if (states[preferred]) return preferred;
-    const day = ["montag","dienstag","mittwoch","donnerstag","freitag","samstag","sonntag"][index];
-    const tokens = [this._normalize(def.prefix), day];
-    const matches = Object.entries(states).filter(([id, entity]) => id.startsWith("text.") && tokens.every(token => this._normalize(id + " " + ((entity.attributes && entity.attributes.friendly_name) || "")).includes(token)));
-    return matches.length === 1 ? matches[0][0] : undefined;
+    const days = [
+      ["montag","mo"], ["dienstag","di"], ["mittwoch","mi"],
+      ["donnerstag","do"], ["freitag","fr"], ["samstag","sa"], ["sonntag","so"]
+    ];
+    const dayNames = days[index] || [];
+    const categoryNames = type === "heating"
+      ? ["heizzeiten","heizzeit","heizung zeit","heizung schaltzeit"]
+      : type === "hotwater"
+        ? ["warmwasserzeiten","warmwasser zeit","ww zeiten","ww zeit"]
+        : ["warmwasserzirkulation","zirkulationszeiten","zirkulation zeit","zirkulation"];
+    const candidates = Object.entries(states).filter(([id]) => id.startsWith("text."));
+    const scored = candidates.map(([id, entity]) => {
+      const raw = this._normalize(id + " " + ((entity.attributes && entity.attributes.friendly_name) || ""));
+      const words = raw.split(" ");
+      const dayMatch = dayNames.some(day => day.length > 2 ? words.includes(day) : words.includes(day));
+      if (!dayMatch) return {id, score:0};
+      let categoryScore = 0;
+      categoryNames.forEach(name => {
+        const normalized = this._normalize(name);
+        if (raw.includes(normalized)) categoryScore = Math.max(categoryScore, normalized.length);
+      });
+      // ESPHome often prefixes entity IDs with the device name. Match semantic
+      // fragments as a fallback when the generated slug differs from the name.
+      if (!categoryScore && type === "heating" && words.includes("heiz") && words.includes("zeiten")) categoryScore = 5;
+      if (!categoryScore && type === "hotwater" && words.includes("warmwasser") && (words.includes("zeiten") || words.includes("zeit"))) categoryScore = 5;
+      if (!categoryScore && type === "circulation" && words.includes("zirkulation")) categoryScore = 5;
+      return {id, score:categoryScore};
+    }).filter(item => item.score > 0).sort((a,b) => b.score-a.score);
+    if (!scored.length) return undefined;
+    if (scored.length > 1 && scored[0].score === scored[1].score) return undefined;
+    return scored[0].id;
   }
 
   _scheduleValue(type, index) {
