@@ -473,7 +473,7 @@ class VitodensCockpitPanel extends HTMLElement {
         .page-heating .body,.page-hotwater .body{display:block;margin-top:18px}
         .page-heating #heating,.page-hotwater #heating,.page-diagnostics #diagnostics{display:block}
         .page-hotwater #heating > .heading:first-child,.page-hotwater #heating > .status,.page-hotwater #heating > .grid,.page-hotwater #heating > .rule:first-of-type{display:none}
-        .page-hotwater #heating #hotwater{margin-top:0}
+        .page-hotwater #heating #hotwater{margin-top:0}.page-hotwater #room-control{display:none}.page-heating #water-control{display:none}
         .page-schedules .schedule-panel{display:block;margin-top:18px}
         .page-title{font-size:22px;font-weight:650;margin:4px 0 16px;letter-spacing:-.3px}
         .interactive{cursor:pointer;transition:transform .15s,box-shadow .15s}
@@ -516,7 +516,7 @@ class VitodensCockpitPanel extends HTMLElement {
         @media(max-width:900px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.body{grid-template-columns:1fr}.nav{display:none}}
         @media(max-width:520px){.page{padding:10px}.tiles{gap:8px}.tile{padding:12px}.value{font-size:26px}.panel{padding:14px}.connection{display:none}}
       </style>
-      <main class="page${this._isDark() ? ' dark' : ''}" id="overview" data-active-page="${this._activePage || "overview"}">
+      <main class="page page-${this._activePage || "overview"}${this._isDark() ? ' dark' : ''}" id="overview">
         <header>
           <div class="brand"><div class="logo">♨</div><div>VITODENS COCKPIT<div class="sub">Viessmann Vitodens · ESP32 / ESPHome</div></div></div>
           <nav class="nav" aria-label="Cockpit-Navigation"><button class="${this._activePage === "overview" ? "active" : ""}" data-page="overview">⌂ Übersicht</button><button class="${this._activePage === "heating" ? "active" : ""}" data-page="heating">♨ Heizung</button><button class="${this._activePage === "hotwater" ? "active" : ""}" data-page="hotwater">◉ Warmwasser</button><button class="${this._activePage === "diagnostics" ? "active" : ""}" data-page="diagnostics">▤ Diagnose</button><button class="${this._activePage === "schedules" ? "active" : ""}" data-page="schedules">◷ Zeitpläne</button></nav>
@@ -546,8 +546,8 @@ class VitodensCockpitPanel extends HTMLElement {
             </div>
             <div class="rule"></div>
             <div class="heading" id="hotwater">TEMPERATURREGELUNG</div>
-            ${this._climate("roomClimate","Raumthermostat")}
-            ${this._climate("dhwClimate","Warmwasser-Solltemperatur")}
+            <div id="room-control">${this._climate("roomClimate","Raumthermostat")}</div>
+            <div id="water-control">${this._climate("dhwClimate","Warmwasser-Solltemperatur")}</div>
           </div>
           <div class="panel" id="diagnostics">
             <div class="heading">SCHNELLSTEUERUNG</div>
