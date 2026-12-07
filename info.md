@@ -1,8 +1,9 @@
 # Vitodens Cockpit
 
-FRITZ!Box-Cockpit-inspirierte Lovelace-Karte für Viessmann Vitodens und ESPHome.
+Vollständige Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste.
 
-- Helles, responsives Kachel-Layout
-- Live-Temperaturen und Brennerwerte
-- Heizungs- und Pumpenstatus
-- Diagnosewerte und Schnellschalter
+- FRITZ!Box-Cockpit-inspiriertes helles Kacheldesign
+- Live-Daten aus ESPHome/Home Assistant
+- Heizungsstatus, Temperaturen, Brenner, Pumpen und Diagnose
+- Schalten von Spar- und Partybetrieb
+- Raum- und Warmwasser-Sollwerte einstellen
