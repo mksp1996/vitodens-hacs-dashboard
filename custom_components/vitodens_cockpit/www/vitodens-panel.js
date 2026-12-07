@@ -58,13 +58,17 @@ class VitodensCockpitPanel extends HTMLElement {
   }
 
   _number(key, digits = 1) {
-    const n = Number(this._state(key, ""));
+    const raw = this._state(key, "");
+    if (raw === "" || raw === "unknown" || raw === "unavailable") return "—";
+    const n = Number(raw);
     return Number.isFinite(n) ? n.toLocaleString("de-DE", {minimumFractionDigits: digits, maximumFractionDigits: digits}) : "—";
   }
 
   _remember() {
     ["outside", "boiler", "power", "room", "flow", "dhw"].forEach((key) => {
-      const n = Number(this._state(key, ""));
+      const raw = this._state(key, "");
+      if (raw === "" || raw === "unknown" || raw === "unavailable") return;
+      const n = Number(raw);
       if (!Number.isFinite(n)) return;
       if (this._last[key] === n) return;
       this._history[key] = this._history[key] || [];
@@ -226,7 +230,7 @@ class VitodensCockpitPanel extends HTMLElement {
             <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
           </div>
         </section>
-        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.1.2</div>
+        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.1.3</div>
       </main>`;
     this.shadowRoot.innerHTML = content;
 
