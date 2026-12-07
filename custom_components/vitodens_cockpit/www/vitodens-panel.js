@@ -147,6 +147,13 @@ class VitodensCockpitPanel extends HTMLElement {
   }
 
   _openHistory(key, title, color) {
+    this._activeHistory = {key, title, color};
+    this._renderHistoryModal();
+  }
+
+  _renderHistoryModal() {
+    if (!this._activeHistory || !this.shadowRoot) return;
+    const {key, title, color} = this._activeHistory;
     const entity = this._entity(key);
     const points = this._history[key] || [];
     const values = points.map(point => point.value);
@@ -164,15 +171,22 @@ class VitodensCockpitPanel extends HTMLElement {
     const modal = document.createElement("div");
     modal.className = "history-backdrop" + (this._isDark() ? " dark" : "");
     modal.innerHTML = '<section class="history-dialog" role="dialog" aria-modal="true"><header class="history-head"><div><div class="history-kicker">EIGENER LIVE-VERLAUF</div><h2>' + title + '</h2><div class="history-sub">' + (entity ? (entity.attributes.friendly_name || this._resolvedId(key)) : "Entität nicht verfügbar") + '</div></div><button class="history-close" aria-label="Schließen">×</button></header><div class="history-current"><strong>' + (Number.isFinite(current) ? fmt(current) : "—") + ' <small>' + unit + '</small></strong><span>' + points.length + ' Messpunkte seit Öffnen des Cockpits</span></div><div class="history-chart">' + (values.length > 1 ? '<svg viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="0" y1="90" x2="100" y2="90"/><polyline points="' + poly + '"/></svg>' : '<div class="history-empty">Der eigene Verlauf füllt sich, sobald weitere Messwerte eintreffen.</div>') + '</div><div class="history-stats"><div><span>MINIMUM</span><strong>' + (Number.isFinite(min) ? fmt(min) + " " + unit : "—") + '</strong></div><div><span>MAXIMUM</span><strong>' + (Number.isFinite(max) ? fmt(max) + " " + unit : "—") + '</strong></div><div><span>MESSPUNKTE</span><strong>' + points.length + '</strong></div></div><footer class="history-foot">Maximal 180 Messpunkte · wird während dieser Sitzung gesammelt</footer></section>';
-    const close = () => modal.remove();
+    const close = () => {
+      this._activeHistory = null;
+      modal.remove();
+    };
     modal.addEventListener("click", event => { if (event.target === modal) close(); });
     modal.querySelector(".history-close").addEventListener("click", close);
-    const onKey = event => { if (event.key === "Escape") { close(); document.removeEventListener("keydown", onKey); } };
+    const onKey = event => {
+      if (event.key === "Escape" && this._activeHistory) {
+        close();
+        document.removeEventListener("keydown", onKey);
+      }
+    };
     document.addEventListener("keydown", onKey);
     this.shadowRoot.appendChild(modal);
     modal.querySelector(".history-close").focus();
   }
-
   _spark(key, color) {
     const values = this._history[key] || [];
     if (values.length < 2) return '<div class="spark"></div>';
@@ -375,7 +389,7 @@ class VitodensCockpitPanel extends HTMLElement {
             <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
           </div>
         </section>
-        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.4.0</div>
+        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.4.1</div>
       </main>`;
     this.shadowRoot.innerHTML = content;
 
@@ -406,6 +420,7 @@ class VitodensCockpitPanel extends HTMLElement {
         }
       });
     });
+    if (this._activeHistory) this._renderHistoryModal();
     this.shadowRoot.querySelectorAll("[data-climate]").forEach((button) => {
       button.addEventListener("click", async () => {
         const entityId = button.getAttribute("data-climate");
