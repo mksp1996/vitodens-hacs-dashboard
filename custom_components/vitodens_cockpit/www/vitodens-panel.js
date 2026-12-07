@@ -6,14 +6,22 @@ class VitodensCockpitPanel extends HTMLElement {
     this._last = {};
     this._historyCache = new Map();
     this._scheduleDraft = {};
+    this._schedulePending = {};
+    this._scheduleStatus = {};
     this._scheduleType = "heating";
   }
 
   set hass(hass) {
     this._hass = hass;
     this._remember();
-    // Home Assistant sends frequent state updates. Rebuilding the shadow DOM
-    // while a native time input is open closes its picker and loses focus.
+    Object.entries(this._schedulePending || {}).forEach(([id, pending]) => {
+      const actual = hass.states[id] && hass.states[id].state;
+      if (actual && actual.trim().replace(/\s+/g, " ") === pending.value) {
+        delete this._schedulePending[id];
+        delete this._scheduleDraft[id];
+        this._scheduleStatus[id] = "Gespeichert und zurückgelesen";
+      }
+    });
     const active = this.shadowRoot && this.shadowRoot.activeElement;
     if (active && active.matches && active.matches("[data-schedule-input]")) return;
     this._render();
@@ -106,22 +114,32 @@ class VitodensCockpitPanel extends HTMLElement {
     return this._scheduleDraft[id] !== undefined ? this._scheduleDraft[id] : value;
   }
 
+  _validSchedule(value) {
+    const slots = String(value || "").trim().split(/\s+/).filter(Boolean);
+    if (!slots.length) return false;
+    return slots.every(slot => {
+      const m = slot.match(/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/);
+      if (!m) return false;
+      const sh = Number(m[1]), sm = Number(m[2]), eh = Number(m[3]), em = Number(m[4]);
+      return sh < 24 && eh < 24 && sm < 60 && em < 60 && (sh * 60 + sm) < (eh * 60 + em);
+    });
+  }
+
   _scheduleCard() {
     const days = ["Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag","Sonntag"];
     const types = this._scheduleDefinitions();
     const selected = this._scheduleType;
-    const def = types[selected];
-    const tabs = Object.entries(types).map(([key,item]) => `<button class="schedule-tab ${selected === key ? "selected" : ""}" data-schedule-type="${key}">${item.label}</button>`).join("");
+    const tabs = Object.entries(types).map(([key,item]) => '<button class="schedule-tab ' + (selected === key ? "selected" : "") + '" data-schedule-type="' + key + '">' + item.label + '</button>').join("");
     const rows = days.map((day,index) => {
       const id = this._scheduleEntity(selected,index);
-      const raw = this._scheduleValue(selected,index);
-      const match = raw.match(/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/);
-      const start = match ? `${match[1]}:${match[2]}` : "";
-      const end = match ? `${match[3]}:${match[4]}` : "";
-      const valid = !!id && !!match;
-      return `<div class="schedule-row"><div class="schedule-day"><strong>${day}</strong><small>${id ? (this._hass.states[id].state || "Kein Wert") : "Entität nicht gefunden"}</small></div><label class="time-field"><span>Von</span><input type="time" data-schedule-input="${id || ""}" data-part="start" value="${start}" ${id ? "" : "disabled"}></label><label class="time-field"><span>Bis</span><input type="time" data-schedule-input="${id || ""}" data-part="end" value="${end}" ${id ? "" : "disabled"}></label><button class="schedule-save" data-schedule-save="${id || ""}" ${valid ? "" : "disabled"}>Speichern</button></div>`;
+      const entity = id && this._hass.states[id];
+      const raw = this._scheduleDraft[id] !== undefined ? this._scheduleDraft[id] : (entity && entity.state && !["unknown","unavailable"].includes(entity.state) ? entity.state : "");
+      const valid = !!id && this._validSchedule(raw);
+      const status = id && this._scheduleStatus[id] || "";
+      const safe = String(raw).replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;");
+      return '<div class="schedule-row"><div class="schedule-day"><strong>' + day + '</strong><small>' + (id ? (entity.state || "Kein Wert") : "Entität nicht gefunden") + '</small></div><label class="schedule-text-field"><span>Zeitfenster (mehrere mit Leerzeichen trennen)</span><input type="text" data-schedule-input="' + (id || "") + '" value="' + safe + '" placeholder="06:30-13:30 21:00-23:30" autocomplete="off" ' + (id ? "" : "disabled") + '></label><button class="schedule-save" data-schedule-save="' + (id || "") + '" ' + (valid && !this._schedulePending[id] ? "" : "disabled") + '>Speichern</button><small class="schedule-status">' + status + '</small></div>';
     }).join("");
-    return `<section class="panel schedule-panel" id="schedules"><div class="schedule-heading"><div><div class="heading">WOCHENZEITPLÄNE</div><div class="schedule-description">Schaltzeiten direkt in den ESPHome-Text-Entitäten bearbeiten</div></div></div><div class="schedule-tabs">${tabs}</div><div class="schedule-rows">${rows}</div><div class="schedule-note">Pro Tag ein Zeitfenster im Format HH:MM-HH:MM. Änderungen werden direkt an die jeweilige Text-Entität gesendet.</div></section>`;
+    return '<section class="panel schedule-panel" id="schedules"><div class="schedule-heading"><div><div class="heading">WOCHENZEITPLÄNE</div><div class="schedule-description">Zeitfenster direkt in den ESPHome-Text-Entitäten bearbeiten</div></div></div><div class="schedule-tabs">' + tabs + '</div><div class="schedule-rows">' + rows + '</div><div class="schedule-note">Format: HH:MM-HH:MM. Mehrere Zeitfenster durch Leerzeichen trennen, z. B. 06:30-13:30 21:00-23:30. Speichern wird erst nach Rückmeldung der Entität bestätigt.</div></section>';
   }
 
   _entityDomains() {
@@ -485,7 +503,7 @@ class VitodensCockpitPanel extends HTMLElement {
         .climate-buttons{display:flex;gap:6px}
         .climate-buttons button{font-size:18px;min-width:38px}
         em{font-size:11px;color:#a16a2a;font-style:normal}
-        .schedule-panel{margin-top:16px}.schedule-description{font-size:12px;color:#778294;margin-top:-10px;margin-bottom:15px}.schedule-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.schedule-tab.selected{background:#dceef4;border-color:#168f8b;color:#126e70}.schedule-row{display:grid;grid-template-columns:minmax(110px,1fr) 110px 110px 100px;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #e9edf2}.schedule-day strong{display:block;font-size:13px}.schedule-day small{display:block;color:#8993a0;font-size:10px;margin-top:3px}.time-field span{display:block;color:#778294;font-size:10px;margin-bottom:4px}.time-field input{width:100%;min-width:0;padding:8px;border:1px solid #d7e0e8;border-radius:9px;background:#fff;color:#202936;font:inherit}.schedule-save{padding:8px 10px}.schedule-note{font-size:11px;color:#778294;margin-top:13px}.page.dark .schedule-description,.page.dark .schedule-day small,.page.dark .time-field span,.page.dark .schedule-note{color:#9aa9bb}.page.dark .schedule-row{border-color:#344255}.page.dark .time-field input{background:#202c3b;border-color:#40536a;color:#e6edf5}.page.dark .schedule-tab.selected{background:#183c45;border-color:#168f8b;color:#9be2e2}.footer{text-align:right;font-size:10px;color:#8993a0;padding:13px 3px}
+        .schedule-panel{margin-top:16px}.schedule-description{font-size:12px;color:#778294;margin-top:-10px;margin-bottom:15px}.schedule-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.schedule-tab.selected{background:#dceef4;border-color:#168f8b;color:#126e70}.schedule-row{display:grid;grid-template-columns:110px minmax(220px,1fr) 100px;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #e9edf2}.schedule-day strong{display:block;font-size:13px}.schedule-day small{display:block;color:#8993a0;font-size:10px;margin-top:3px}.schedule-text-field span{display:block;color:#778294;font-size:10px;margin-bottom:4px}.schedule-text-field input{width:100%;min-width:0;box-sizing:border-box;padding:9px;border:1px solid #d7e0e8;border-radius:9px;background:#fff;color:#202936;font:inherit}.schedule-status{grid-column:2/4;color:#778294;font-size:10px}.schedule-save{padding:8px 10px}.schedule-note{font-size:11px;color:#778294;margin-top:13px}.page.dark .schedule-description,.page.dark .schedule-day small,.page.dark .time-field span,.page.dark .schedule-note{color:#9aa9bb}.page.dark .schedule-row{border-color:#344255}.page.dark .schedule-text-field input{background:#202c3b;border-color:#40536a;color:#e6edf5}.page.dark .schedule-tab.selected{background:#183c45;border-color:#168f8b;color:#9be2e2}.footer{text-align:right;font-size:10px;color:#8993a0;padding:13px 3px}
         @media(max-width:900px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.body{grid-template-columns:1fr}.nav{display:none}}
         @media(max-width:520px){.page{padding:10px}.tiles{gap:8px}.tile{padding:12px}.value{font-size:26px}.panel{padding:14px}.connection{display:none}}
       </style>
@@ -538,7 +556,7 @@ class VitodensCockpitPanel extends HTMLElement {
             <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
           </div>
         </section>
-        ${this._scheduleCard()}\n        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.6.5</div>
+        ${this._scheduleCard()}\n        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.6.6</div>
       </main>`;
     this.shadowRoot.innerHTML = content;
 
@@ -552,31 +570,42 @@ class VitodensCockpitPanel extends HTMLElement {
     this.shadowRoot.querySelectorAll("[data-schedule-type]").forEach(button => button.addEventListener("click", () => { this._scheduleType = button.dataset.scheduleType; this._render(); }));
     this.shadowRoot.querySelectorAll("[data-schedule-input]").forEach(input => input.addEventListener("input", () => {
       const id = input.dataset.scheduleInput;
-      const current = this._scheduleDraft[id] !== undefined ? this._scheduleDraft[id] : ((this._hass.states[id] && this._hass.states[id].state) || "");
-      const parsed = current.match(/^(\d{2}:\d{2})-(\d{2}:\d{2})$/);
-      const start = input.dataset.part === "start" ? input.value : (parsed ? parsed[1] : "");
-      const end = input.dataset.part === "end" ? input.value : (parsed ? parsed[2] : "");
-      this._scheduleDraft[id] = start && end ? `${start}-${end}` : "";
+      this._scheduleDraft[id] = input.value.trim().replace(/\s+/g, " ");
+      delete this._scheduleStatus[id];
       const row = input.closest(".schedule-row");
       const save = row && row.querySelector("[data-schedule-save]");
-      if (save) save.disabled = !(start && end && start < end);
+      if (save) save.disabled = !this._validSchedule(this._scheduleDraft[id]) || !!this._schedulePending[id];
     }));
     this.shadowRoot.querySelectorAll("[data-schedule-save]").forEach(button => button.addEventListener("click", async () => {
       const id = button.dataset.scheduleSave;
-      const value = this._scheduleDraft[id];
-      if (!id || !value || !/^\d{2}:\d{2}-\d{2}:\d{2}$/.test(value)) return;
-      const [start,end] = value.split("-");
-      if (start >= end) return;
+      const value = (this._scheduleDraft[id] || "").trim().replace(/\s+/g, " ");
+      if (!id || !this._validSchedule(value) || this._schedulePending[id]) return;
       button.disabled = true;
+      const pending = {value};
+      this._schedulePending[id] = pending;
+      this._scheduleStatus[id] = "Schreibbefehl gesendet – warte auf Rücklesen …";
+      this._render();
       try {
         await this._hass.callService("text", "set_value", {entity_id:id, value});
-        delete this._scheduleDraft[id];
+        const actual = this._hass.states[id] && this._hass.states[id].state;
+        if (actual && actual.trim().replace(/\s+/g, " ") === value) {
+          delete this._schedulePending[id];
+          delete this._scheduleDraft[id];
+          this._scheduleStatus[id] = "Gespeichert und zurückgelesen";
+        } else {
+          setTimeout(() => {
+            if (this._schedulePending[id] !== pending) return;
+            delete this._schedulePending[id];
+            this._scheduleStatus[id] = "Keine passende Rückmeldung erhalten – Entwurf bleibt erhalten";
+            this._render();
+          }, 15000);
+        }
       } catch (error) {
+        delete this._schedulePending[id];
+        this._scheduleStatus[id] = "Fehler beim Senden – Entwurf bleibt erhalten";
         console.error("Vitodens Cockpit: Zeitplan konnte nicht gespeichert werden", error);
-      } finally {
-        button.disabled = false;
-        this._render();
       }
+      this._render();
     }));
     this.shadowRoot.querySelectorAll("[data-history-key]").forEach((item) => {
       const open = () => this._openHistory(item.dataset.historyKey, item.dataset.historyTitle, item.dataset.historyColor);
