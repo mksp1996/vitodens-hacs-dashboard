@@ -138,13 +138,39 @@ class VitodensCockpitPanel extends HTMLElement {
       const raw = this._state(key, "");
       if (raw === "" || raw === "unknown" || raw === "unavailable") return;
       const n = Number(raw);
-      if (!Number.isFinite(n)) return;
-      if (this._last[key] === n) return;
+      if (!Number.isFinite(n) || this._last[key] === n) return;
       this._history[key] = this._history[key] || [];
-      this._history[key].push(n);
-      if (this._history[key].length > 36) this._history[key].shift();
+      this._history[key].push({value:n, at:Date.now()});
+      if (this._history[key].length > 180) this._history[key].shift();
       this._last[key] = n;
     });
+  }
+
+  _openHistory(key, title, color) {
+    const entity = this._entity(key);
+    const points = this._history[key] || [];
+    const values = points.map(point => point.value);
+    const current = values.length ? values[values.length - 1] : Number(this._state(key, "NaN"));
+    const unit = this._unit(key, key === "power" ? "%" : "°C");
+    const fmt = value => Number(value).toLocaleString("de-DE", {maximumFractionDigits:1});
+    const min = values.length ? Math.min(...values) : current;
+    const max = values.length ? Math.max(...values) : current;
+    const spread = (max - min) || Math.max(Math.abs(max) * 0.05, 1);
+    const poly = values.map((value,index) => {
+      const x = values.length < 2 ? 50 : index / (values.length - 1) * 100;
+      const y = 90 - ((value - min) / spread) * 75;
+      return x + "," + y;
+    }).join(" ");
+    const modal = document.createElement("div");
+    modal.className = "history-backdrop" + (this._isDark() ? " dark" : "");
+    modal.innerHTML = '<section class="history-dialog" role="dialog" aria-modal="true"><header class="history-head"><div><div class="history-kicker">EIGENER LIVE-VERLAUF</div><h2>' + title + '</h2><div class="history-sub">' + (entity ? (entity.attributes.friendly_name || this._resolvedId(key)) : "Entität nicht verfügbar") + '</div></div><button class="history-close" aria-label="Schließen">×</button></header><div class="history-current"><strong>' + (Number.isFinite(current) ? fmt(current) : "—") + ' <small>' + unit + '</small></strong><span>' + points.length + ' Messpunkte seit Öffnen des Cockpits</span></div><div class="history-chart">' + (values.length > 1 ? '<svg viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="0" y1="90" x2="100" y2="90"/><polyline points="' + poly + '"/></svg>' : '<div class="history-empty">Der eigene Verlauf füllt sich, sobald weitere Messwerte eintreffen.</div>') + '</div><div class="history-stats"><div><span>MINIMUM</span><strong>' + (Number.isFinite(min) ? fmt(min) + " " + unit : "—") + '</strong></div><div><span>MAXIMUM</span><strong>' + (Number.isFinite(max) ? fmt(max) + " " + unit : "—") + '</strong></div><div><span>MESSPUNKTE</span><strong>' + points.length + '</strong></div></div><footer class="history-foot">Maximal 180 Messpunkte · wird während dieser Sitzung gesammelt</footer></section>';
+    const close = () => modal.remove();
+    modal.addEventListener("click", event => { if (event.target === modal) close(); });
+    modal.querySelector(".history-close").addEventListener("click", close);
+    const onKey = event => { if (event.key === "Escape") { close(); document.removeEventListener("keydown", onKey); } };
+    document.addEventListener("keydown", onKey);
+    this.shadowRoot.appendChild(modal);
+    modal.querySelector(".history-close").focus();
   }
 
   _spark(key, color) {
@@ -160,14 +186,14 @@ class VitodensCockpitPanel extends HTMLElement {
   }
 
   _tile(title, key, color, tint, unit, digits) {
-    return '<article class="tile interactive" role="button" tabindex="0" data-more-info="' + (this._resolvedId(key) || "") + '" style="--accent:' + color + ';--tint:' + tint + '">' +
+    return '<article class="tile interactive" role="button" tabindex="0" data-history-key="' + key + '" data-history-title="' + title + '" data-history-color="' + color + '" style="--accent:' + color + ';--tint:' + tint + '">' +
       '<div class="tile-head"><span>' + title + '</span><b>◉</b></div>' +
       '<div class="value">' + this._number(key, digits) + '<small>' + this._unit(key, unit) + '</small></div>' +
       this._spark(key, color) + '</article>';
   }
 
   _mini(title, key, unit, digits) {
-    return '<div class="mini interactive" role="button" tabindex="0" data-more-info="' + (this._resolvedId(key) || "") + '"><label>' + title + '</label><strong>' + this._number(key, digits) + '<small>' + this._unit(key, unit) + '</small></strong></div>';
+    return '<div class="mini interactive" role="button" tabindex="0" data-history-key="' + key + '" data-history-title="' + title + '" data-history-color="#168f8b"><label>' + title + '</label><strong>' + this._number(key, digits) + '<small>' + this._unit(key, unit) + '</small></strong></div>';
   }
 
   _on(key) {
@@ -229,6 +255,30 @@ class VitodensCockpitPanel extends HTMLElement {
         .page.dark .connection{background:#183c32;color:#8ce0b4}
         .page.dark em{color:#e7b66e}
         .page.dark .footer{color:#8292a7}
+        .history-backdrop{position:fixed;inset:0;z-index:9999;background:#10172299;display:grid;place-items:center;padding:20px;backdrop-filter:blur(5px);color:#202936}
+        .history-dialog{width:min(760px,100%);background:#fff;border:1px solid #dfe5ec;border-radius:22px;padding:24px;box-shadow:0 24px 80px #0004}
+        .history-backdrop.dark{color:#e6edf5}.history-backdrop.dark .history-dialog{background:#1a2431;border-color:#344255}
+        .history-head{display:flex;justify-content:space-between;align-items:flex-start;gap:15px}
+        .history-kicker{font-size:10px;font-weight:700;letter-spacing:1px;color:#168f8b}
+        .history-head h2{margin:5px 0;font-size:23px}.history-sub,.history-foot{font-size:12px;color:#77879a}
+        .history-close{font-size:25px;line-height:1;padding:5px 11px}
+        .history-current{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:26px 0 12px}
+        .history-current strong{font-size:34px;font-weight:450}.history-current small{font-size:15px;color:#77879a}
+        .history-current span{font-size:12px;color:#77879a}
+        .history-chart{height:240px;border:1px solid #e4eaf0;border-radius:15px;padding:14px;background:linear-gradient(180deg,#168f8b0b,transparent)}
+        .history-chart svg{width:100%;height:100%;overflow:visible}.history-chart line{stroke:#d9e2eb;stroke-width:.7;stroke-dasharray:2 2}
+        .history-chart polyline{fill:none;stroke:#168f8b;stroke-width:1.8;vector-effect:non-scaling-stroke;stroke-linecap:round;stroke-linejoin:round}
+        .history-empty{height:100%;display:grid;place-items:center;text-align:center;color:#77879a;font-size:13px}
+        .history-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
+        .history-stats div{padding:13px;border-radius:12px;background:#f4f7fa}
+        .history-stats span{display:block;font-size:9px;letter-spacing:.7px;color:#77879a;margin-bottom:5px}
+        .history-stats strong{font-size:16px}.history-foot{margin-top:16px}
+        .history-backdrop.dark .history-sub,.history-backdrop.dark .history-foot,.history-backdrop.dark .history-current span,.history-backdrop.dark .history-current small{color:#9aa9bb}
+        .history-backdrop.dark .history-chart{border-color:#344255;background:#202c3b}
+        .history-backdrop.dark .history-chart line{stroke:#40536a}
+        .history-backdrop.dark .history-stats div{background:#202c3b}
+        @media(max-width:520px){.history-dialog{padding:17px}.history-chart{height:190px}.history-current{align-items:flex-start;flex-direction:column}.history-stats{gap:6px}.history-stats div{padding:9px}}
+
         header{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:0 2px 20px}
         .brand{display:flex;align-items:center;gap:13px;font-size:21px;font-weight:650;letter-spacing:-.3px}
         .logo{width:45px;height:45px;border-radius:14px;background:#168f8b;color:#fff;display:grid;place-items:center;font-size:24px}
@@ -325,7 +375,7 @@ class VitodensCockpitPanel extends HTMLElement {
             <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
           </div>
         </section>
-        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.3.0</div>
+        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.4.0</div>
       </main>`;
     this.shadowRoot.innerHTML = content;
 
@@ -336,12 +386,8 @@ class VitodensCockpitPanel extends HTMLElement {
         this.shadowRoot.querySelectorAll("[data-section]").forEach(item => item.classList.toggle("active", item === button));
       });
     });
-    this.shadowRoot.querySelectorAll("[data-more-info]").forEach((item) => {
-      const open = () => {
-        const entityId = item.getAttribute("data-more-info");
-        if (!entityId || !this._hass.states[entityId]) return;
-        this.dispatchEvent(new CustomEvent("hass-more-info", {detail:{entityId},bubbles:true,composed:true}));
-      };
+    this.shadowRoot.querySelectorAll("[data-history-key]").forEach((item) => {
+      const open = () => this._openHistory(item.dataset.historyKey, item.dataset.historyTitle, item.dataset.historyColor);
       item.addEventListener("click", open);
       item.addEventListener("keydown", event => {
         if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); }
