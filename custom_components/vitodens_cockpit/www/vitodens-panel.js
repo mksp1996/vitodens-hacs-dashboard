@@ -152,14 +152,14 @@ class VitodensCockpitPanel extends HTMLElement {
   }
 
   _tile(title, key, color, tint, unit, digits) {
-    return '<article class="tile" style="--accent:' + color + ';--tint:' + tint + '">' +
+    return '<article class="tile interactive" role="button" tabindex="0" data-more-info="' + (this._resolvedId(key) || "") + '" style="--accent:' + color + ';--tint:' + tint + '">' +
       '<div class="tile-head"><span>' + title + '</span><b>◉</b></div>' +
       '<div class="value">' + this._number(key, digits) + '<small>' + this._unit(key, unit) + '</small></div>' +
       this._spark(key, color) + '</article>';
   }
 
   _mini(title, key, unit, digits) {
-    return '<div class="mini"><label>' + title + '</label><strong>' + this._number(key, digits) + '<small>' + this._unit(key, unit) + '</small></strong></div>';
+    return '<div class="mini interactive" role="button" tabindex="0" data-more-info="' + (this._resolvedId(key) || "") + '"><label>' + title + '</label><strong>' + this._number(key, digits) + '<small>' + this._unit(key, unit) + '</small></strong></div>';
   }
 
   _on(key) {
@@ -203,8 +203,12 @@ class VitodensCockpitPanel extends HTMLElement {
         .brand{display:flex;align-items:center;gap:13px;font-size:21px;font-weight:650;letter-spacing:-.3px}
         .logo{width:45px;height:45px;border-radius:14px;background:#168f8b;color:#fff;display:grid;place-items:center;font-size:24px}
         .sub{font-size:12px;color:#778294;font-weight:400;margin-top:3px}
-        .nav{display:flex;gap:22px;color:#687386;font-size:14px;font-weight:600}
-        .nav span:first-child{color:#176b9e;border-bottom:2px solid #1675ad;padding-bottom:8px}
+        .nav{display:flex;gap:10px;color:#687386;font-size:14px;font-weight:600}
+        .nav button{border:0;background:transparent;border-radius:0;padding:9px 10px;color:inherit;font:inherit;white-space:nowrap}
+        .nav button:hover,.nav button.active{color:#176b9e;background:transparent;border-bottom:2px solid #1675ad}
+        .interactive{cursor:pointer;transition:transform .15s,box-shadow .15s}
+        .interactive:hover{transform:translateY(-2px);box-shadow:0 5px 14px #1d2b3a18}
+        .interactive:focus-visible,.nav button:focus-visible{outline:2px solid #1675ad;outline-offset:3px}
         .connection{font-size:12px;color:#247746;background:#e8f4ec;padding:8px 12px;border-radius:18px;white-space:nowrap}
         .tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
         .tile{background:linear-gradient(145deg,var(--tint),#fff 75%);border:1px solid #dfe5ec;border-radius:20px;padding:17px 19px;box-shadow:0 2px 5px #1d2b3a12;min-width:0}
@@ -242,10 +246,10 @@ class VitodensCockpitPanel extends HTMLElement {
         @media(max-width:900px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.body{grid-template-columns:1fr}.nav{display:none}}
         @media(max-width:520px){.page{padding:10px}.tiles{gap:8px}.tile{padding:12px}.value{font-size:26px}.panel{padding:14px}.connection{display:none}}
       </style>
-      <main class="page">
+      <main class="page" id="overview">
         <header>
           <div class="brand"><div class="logo">♨</div><div>VITODENS COCKPIT<div class="sub">Viessmann Vitodens · ESP32 / ESPHome</div></div></div>
-          <nav class="nav"><span>⌂ Übersicht</span><span>♨ Heizung</span><span>◉ Warmwasser</span><span>▤ Diagnose</span></nav>
+          <nav class="nav" aria-label="Cockpit-Navigation"><button class="active" data-section="overview">⌂ Übersicht</button><button data-section="heating">♨ Heizung</button><button data-section="hotwater">◉ Warmwasser</button><button data-section="diagnostics">▤ Diagnose</button></nav>
           <div class="connection">● Home Assistant verbunden</div>
         </header>
         <section class="tiles">
@@ -255,7 +259,7 @@ class VitodensCockpitPanel extends HTMLElement {
           ${this._tile("VORLAUFTEMPERATUR","flow","#c17a16","#f8f1e5","°C",1)}
         </section>
         <section class="body">
-          <div class="panel">
+          <div class="panel" id="heating">
             <div class="heading">HEIZUNGSÜBERSICHT</div>
             <div class="status">
               <div class="status-left"><span class="dot ${fault ? "bad" : ""}"></span><div><strong>${status}</strong><div class="muted">${burner ? "Brenner läuft" : "Brenner aktuell aus"}</div></div></div>
@@ -270,11 +274,11 @@ class VitodensCockpitPanel extends HTMLElement {
               ${this._mini("HEIZKURVE NEIGUNG","slope","",1)}
             </div>
             <div class="rule"></div>
-            <div class="heading">TEMPERATURREGELUNG</div>
+            <div class="heading" id="hotwater">TEMPERATURREGELUNG</div>
             ${this._climate("roomClimate","Raumthermostat")}
             ${this._climate("dhwClimate","Warmwasser-Solltemperatur")}
           </div>
-          <div class="panel">
+          <div class="panel" id="diagnostics">
             <div class="heading">SCHNELLSTEUERUNG</div>
             ${this._switch("eco","Sparbetrieb","☾")}
             ${this._switch("party","Partybetrieb","✦")}
@@ -291,10 +295,28 @@ class VitodensCockpitPanel extends HTMLElement {
             <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
           </div>
         </section>
-        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.2.0</div>
+        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.2.1</div>
       </main>`;
     this.shadowRoot.innerHTML = content;
 
+    this.shadowRoot.querySelectorAll("[data-section]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const target = this.shadowRoot.getElementById(button.dataset.section);
+        if (target) target.scrollIntoView({behavior:"smooth",block:"start"});
+        this.shadowRoot.querySelectorAll("[data-section]").forEach(item => item.classList.toggle("active", item === button));
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-more-info]").forEach((item) => {
+      const open = () => {
+        const entityId = item.getAttribute("data-more-info");
+        if (!entityId || !this._hass.states[entityId]) return;
+        this.dispatchEvent(new CustomEvent("hass-more-info", {detail:{entityId},bubbles:true,composed:true}));
+      };
+      item.addEventListener("click", open);
+      item.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); }
+      });
+    });
     this.shadowRoot.querySelectorAll("[data-entity]").forEach((button) => {
       button.addEventListener("click", async () => {
         const entityId = button.getAttribute("data-entity");
