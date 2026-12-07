@@ -51,6 +51,8 @@ class VitodensCockpitPanel extends HTMLElement {
       roomClimate: "climate.raumthermostat",
       flow: "sensor.vorlauftemperatur",
       dhw: "sensor.warmwasserspeicher_temperatur",
+      dhwOutlet: "sensor.ww_austrittstemperatur",
+      dhwStatus: "sensor.warmwasserbereitung",
       dhwClimate: "climate.warmwasserthermostat",
       burner: "binary_sensor.brennerstatus",
       fault: "binary_sensor.heizungsstorung",
@@ -164,6 +166,8 @@ class VitodensCockpitPanel extends HTMLElement {
       roomClimate:["raumthermostat","room thermostat","heizthermostat"],
       flow:["vorlauftemperatur","flow temperature","heizkreis vorlauf"],
       dhw:["warmwasserspeicher temperatur","speichertemperatur","warmwasser temperatur","dhw temperature"],
+      dhwOutlet:["ww austrittstemperatur","warmwasser austrittstemperatur","dhw outlet temperature"],
+      dhwStatus:["warmwasserbereitung","warmwasser ladestatus","warmwasser status"],
       dhwClimate:["warmwasserthermostat","warmwasser soll","dhw thermostat"],
       burner:["brennerstatus","brenner status","burner status","brenner aktiv"],
       fault:["heizungsstorung","heizungsstorung","heizung storung","heating fault","fehler heizung"],
@@ -475,8 +479,8 @@ class VitodensCockpitPanel extends HTMLElement {
         .page-heating .tiles,.page-heating #diagnostics,.page-heating .schedule-panel,.page-hotwater .tiles,.page-hotwater #diagnostics,.page-hotwater .schedule-panel,.page-diagnostics .tiles,.page-diagnostics #heating,.page-diagnostics .schedule-panel,.page-schedules .tiles,.page-schedules .body{display:none}
         .page-heating .body,.page-hotwater .body{display:block;margin-top:18px}
         .page-heating #heating,.page-hotwater #heating,.page-diagnostics #diagnostics{display:block}
-        .page-hotwater #heating > .heading:first-child,.page-hotwater #heating > .status,.page-hotwater #heating > .grid,.page-hotwater #heating > .rule:first-of-type{display:none}
-        .page-hotwater #heating #hotwater{margin-top:0}.page-hotwater #room-control{display:none}.page-heating #water-control{display:none}
+        .page-hotwater #heating{display:none}.page-hotwater #hotwater-details{display:block}.page-hotwater #hotwater-details .tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+        .page-hotwater #heating #hotwater{margin-top:0}.page-hotwater #room-control{display:none}.page-heating #water-control{display:none}.page-overview #hotwater-details,.page-heating #hotwater-details,.page-diagnostics #hotwater-details,.page-schedules #hotwater-details{display:none}
         .page-schedules .schedule-panel{display:block;margin-top:18px}
         .page-title{font-size:22px;font-weight:650;margin:4px 0 16px;letter-spacing:-.3px}
         .interactive{cursor:pointer;transition:transform .15s,box-shadow .15s}
@@ -552,6 +556,21 @@ class VitodensCockpitPanel extends HTMLElement {
             <div id="room-control">${this._climate("roomClimate","Raumthermostat")}</div>
             <div id="water-control">${this._climate("dhwClimate","Warmwasser-Solltemperatur")}</div>
           </div>
+          <div class="panel" id="hotwater-details">
+            <div class="heading">WARMWASSER – BETRIEBSWERTE</div>
+            <div class="tiles">
+              ${this._tile("SPEICHERTEMPERATUR","dhw","#0876b5","#eaf3fa","°C",1)}
+              ${this._tile("WARMWASSER-AUSTRITT","dhwOutlet","#c17a16","#f8f1e5","°C",1)}
+            </div>
+            <div class="rule"></div>
+            <div class="heading">LADEZUSTAND</div>
+            <div class="control"><span>Warmwasserbereitung</span><strong>${this._state("dhwStatus","Nicht verfügbar")}</strong></div>
+            ${this._binaryStatus("dhwPump","Speicherladepumpe","♨")}
+            ${this._binaryStatus("circulation","Zirkulationspumpe","↻")}
+            <div class="rule"></div>
+            <div class="heading">TEMPERATURREGELUNG</div>
+            ${this._climate("dhwClimate","Warmwasser-Solltemperatur")}
+          </div>
           <div class="panel" id="diagnostics">
             <div class="heading">SCHNELLSTEUERUNG</div>
             ${this._switch("eco","Sparbetrieb","☾")}
@@ -569,7 +588,7 @@ class VitodensCockpitPanel extends HTMLElement {
             <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
           </div>
         </section>
-        ${this._scheduleCard()}\n        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.7.2</div>
+        ${this._scheduleCard()}\n        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.8.0</div>
       </main>`;
     this.shadowRoot.innerHTML = content;
 
