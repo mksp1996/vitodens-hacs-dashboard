@@ -9,6 +9,7 @@ class VitodensCockpitPanel extends HTMLElement {
     this._schedulePending = {};
     this._scheduleStatus = {};
     this._scheduleType = "heating";
+    this._activePage = "overview";
   }
 
   set hass(hass) {
@@ -467,6 +468,14 @@ class VitodensCockpitPanel extends HTMLElement {
         .nav{display:flex;gap:10px;color:#687386;font-size:14px;font-weight:600}
         .nav button{border:0;background:transparent;border-radius:0;padding:9px 10px;color:inherit;font:inherit;white-space:nowrap}
         .nav button:hover,.nav button.active{color:#176b9e;background:transparent;border-bottom:2px solid #1675ad}
+        .page-overview .tiles,.page-overview .body,.page-overview .schedule-panel{display:block}
+        .page-heating .tiles,.page-heating #diagnostics,.page-heating .schedule-panel,.page-hotwater .tiles,.page-hotwater #diagnostics,.page-hotwater .schedule-panel,.page-diagnostics .tiles,.page-diagnostics #heating,.page-diagnostics .schedule-panel,.page-schedules .tiles,.page-schedules .body{display:none}
+        .page-heating .body,.page-hotwater .body{display:block;margin-top:18px}
+        .page-heating #heating,.page-hotwater #heating,.page-diagnostics #diagnostics{display:block}
+        .page-hotwater #heating > .heading:first-child,.page-hotwater #heating > .status,.page-hotwater #heating > .grid,.page-hotwater #heating > .rule:first-of-type{display:none}
+        .page-hotwater #heating #hotwater{margin-top:0}
+        .page-schedules .schedule-panel{display:block;margin-top:18px}
+        .page-title{font-size:22px;font-weight:650;margin:4px 0 16px;letter-spacing:-.3px}
         .interactive{cursor:pointer;transition:transform .15s,box-shadow .15s}
         .interactive:hover{transform:translateY(-2px);box-shadow:0 5px 14px #1d2b3a18}
         .interactive:focus-visible,.nav button:focus-visible{outline:2px solid #1675ad;outline-offset:3px}
@@ -507,12 +516,13 @@ class VitodensCockpitPanel extends HTMLElement {
         @media(max-width:900px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.body{grid-template-columns:1fr}.nav{display:none}}
         @media(max-width:520px){.page{padding:10px}.tiles{gap:8px}.tile{padding:12px}.value{font-size:26px}.panel{padding:14px}.connection{display:none}}
       </style>
-      <main class="page${this._isDark() ? ' dark' : ''}" id="overview">
+      <main class="page${this._isDark() ? ' dark' : ''}" id="overview" data-active-page="${this._activePage || "overview"}">
         <header>
           <div class="brand"><div class="logo">♨</div><div>VITODENS COCKPIT<div class="sub">Viessmann Vitodens · ESP32 / ESPHome</div></div></div>
-          <nav class="nav" aria-label="Cockpit-Navigation"><button class="active" data-section="overview">⌂ Übersicht</button><button data-section="heating">♨ Heizung</button><button data-section="hotwater">◉ Warmwasser</button><button data-section="diagnostics">▤ Diagnose</button><button data-section="schedules">◷ Zeitpläne</button></nav>
+          <nav class="nav" aria-label="Cockpit-Navigation"><button class="${this._activePage === "overview" ? "active" : ""}" data-page="overview">⌂ Übersicht</button><button class="${this._activePage === "heating" ? "active" : ""}" data-page="heating">♨ Heizung</button><button class="${this._activePage === "hotwater" ? "active" : ""}" data-page="hotwater">◉ Warmwasser</button><button class="${this._activePage === "diagnostics" ? "active" : ""}" data-page="diagnostics">▤ Diagnose</button><button class="${this._activePage === "schedules" ? "active" : ""}" data-page="schedules">◷ Zeitpläne</button></nav>
           <div class="connection">● Home Assistant verbunden</div>
         </header>
+        ${this._activePage !== "overview" ? '<div class="page-title">' + ({heating:"Heizung",hotwater:"Warmwasser",diagnostics:"Diagnose",schedules:"Zeitpläne"}[this._activePage] || "") + '</div>' : ""}
         <section class="tiles">
           ${this._tile("AUSSENTEMPERATUR","outside","#0876b5","#eaf3fa","°C",1)}
           ${this._tile("KESSELTEMPERATUR","boiler","#8752c7","#f2ecfa","°C",1)}
@@ -556,15 +566,14 @@ class VitodensCockpitPanel extends HTMLElement {
             <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
           </div>
         </section>
-        ${this._scheduleCard()}\n        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.6.6</div>
+        ${this._scheduleCard()}\n        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.7.0</div>
       </main>`;
     this.shadowRoot.innerHTML = content;
 
-    this.shadowRoot.querySelectorAll("[data-section]").forEach((button) => {
+    this.shadowRoot.querySelectorAll("[data-page]").forEach(button => {
       button.addEventListener("click", () => {
-        const target = this.shadowRoot.getElementById(button.dataset.section);
-        if (target) target.scrollIntoView({behavior:"smooth",block:"start"});
-        this.shadowRoot.querySelectorAll("[data-section]").forEach(item => item.classList.toggle("active", item === button));
+        this._activePage = button.dataset.page;
+        this._render();
       });
     });
     this.shadowRoot.querySelectorAll("[data-schedule-type]").forEach(button => button.addEventListener("click", () => { this._scheduleType = button.dataset.scheduleType; this._render(); }));
