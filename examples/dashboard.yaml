@@ -1,0 +1,32 @@
+title: Vitodens Cockpit
+views:
+  - title: Heizung
+    path: heizung
+    icon: mdi:radiator
+    cards:
+      - type: custom:vitodens-cockpit-card
+        title: VITODENS COCKPIT
+        outside_temp: sensor.aussentemperatur
+        boiler_temp: sensor.kesseltemperatur
+        burner_power: sensor.brennerleistung
+        flow_temp: sensor.vorlauftemperatur
+        room_temp: sensor.ist_raumtemperatur
+        room_climate: climate.raumthermostat
+        dhw_temp: sensor.warmwasserspeicher_temperatur
+        dhw_climate: climate.warmwasserthermostat
+        status_entity: sensor.heizstatus
+        burner: binary_sensor.brennerstatus
+        fault: binary_sensor.heizungsstorung
+        pump_speed: sensor.pumpendrehzahl
+        starts: sensor.brennerstarts
+        runtime: sensor.brenner_betriebsstunden
+        eco_switch: switch.sparbetrieb
+        party_switch: switch.partybetrieb
+        heating_curve_slope: number.heizkurve_neigung_einstellen
+        heating_curve_level: number.heizkurve_niveau_einstellen
+        dhw_pump: binary_sensor.ww_speicherladepumpe
+        circulation_pump: binary_sensor.zirkulationspumpe
+      - type: thermostat
+        entity: climate.raumthermostat
+      - type: thermostat
+        entity: climate.warmwasserthermostat
