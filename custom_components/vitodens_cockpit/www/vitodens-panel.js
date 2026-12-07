@@ -65,6 +65,9 @@ class VitodensCockpitPanel extends HTMLElement {
     const states = this._hass && this._hass.states || {};
     const def = this._scheduleDefinitions()[type];
     if (!def) return undefined;
+    // Prefer the exact entity IDs from the user's ESPHome/Home Assistant setup.
+    const configuredId = def.ids && def.ids[index];
+    if (configuredId && Object.prototype.hasOwnProperty.call(states, configuredId)) return configuredId;
     const day = ["Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag","Sonntag"][index];
     const expected = this._normalize(def.prefix + " " + day);
     const expectedId = expected.replace(/\s+/g, "_");
