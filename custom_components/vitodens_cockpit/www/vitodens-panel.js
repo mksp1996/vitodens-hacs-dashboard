@@ -55,7 +55,7 @@ class VitodensCockpitPanel extends HTMLElement {
 
   _scheduleDefinitions() {
     return {
-      heating: {label:"Heizung", prefix:"Heizzeiten", ids:["text.heizzeiten_montag","text.heizzeiten_dienstag","text.heizzeiten_mittwoch","text.heizzeiten_donnerstag","text.heizzeiten_freitag","text.heizzeiten_samstag","text.heizzeiten_sonntag"]},
+      heating: {label:"Heizung", prefix:"Heizzeiten", ids:["text.vitodens_lokal_heizzeiten_montag","text.vitodens_lokal_heizzeiten_dienstag","text.vitodens_lokal_heizzeiten_mittwoch","text.vitodens_lokal_heizzeiten_donnerstag","text.vitodens_lokal_heizzeiten_freitag","text.vitodens_lokal_heizzeiten_samstag","text.vitodens_lokal_heizzeiten_sonntag"]},
       hotwater: {label:"Warmwasser", prefix:"Warmwasserzeiten", ids:["text.warmwasserzeiten_montag","text.warmwasserzeiten_dienstag","text.warmwasserzeiten_mittwoch","text.warmwasserzeiten_donnerstag","text.warmwasserzeiten_freitag","text.warmwasserzeiten_samstag","text.warmwasserzeiten_sonntag"]},
       circulation: {label:"Zirkulation", prefix:"Warmwasserzirkulation", ids:["text.warmwasserzirkulation_montag","text.warmwasserzirkulation_dienstag","text.warmwasserzirkulation_mittwoch","text.warmwasserzirkulation_donnerstag","text.warmwasserzirkulation_freitag","text.warmwasserzirkulation_samstag","text.warmwasserzirkulation_sonntag"]}
     };
