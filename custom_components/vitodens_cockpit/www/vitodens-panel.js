@@ -1,0 +1,256 @@
+class VitodensCockpitPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._history = {};
+    this._last = {};
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._remember();
+    this._render();
+  }
+
+  set narrow(value) {
+    this._narrow = value;
+    this._render();
+  }
+
+  _ids() {
+    return {
+      status: "sensor.heizstatus",
+      outside: "sensor.aussentemperatur",
+      boiler: "sensor.kesseltemperatur",
+      power: "sensor.brennerleistung",
+      room: "sensor.ist_raumtemperatur",
+      roomClimate: "climate.raumthermostat",
+      flow: "sensor.vorlauftemperatur",
+      dhw: "sensor.warmwasserspeicher_temperatur",
+      dhwClimate: "climate.warmwasserthermostat",
+      burner: "binary_sensor.brennerstatus",
+      fault: "binary_sensor.heizungsstorung",
+      pump: "sensor.pumpendrehzahl",
+      starts: "sensor.brennerstarts",
+      runtime: "sensor.brenner_betriebsstunden",
+      eco: "switch.sparbetrieb",
+      party: "switch.partybetrieb",
+      slope: "number.heizkurve_neigung_einstellen",
+      level: "number.heizkurve_niveau_einstellen",
+      dhwPump: "binary_sensor.ww_speicherladepumpe",
+      circulation: "binary_sensor.zirkulationspumpe"
+    };
+  }
+
+  _entity(key) {
+    const id = this._ids()[key];
+    return this._hass && this._hass.states ? this._hass.states[id] : undefined;
+  }
+
+  _state(key, fallback = "—") {
+    const entity = this._entity(key);
+    if (!entity || entity.state === "unknown" || entity.state === "unavailable") return fallback;
+    return entity.state;
+  }
+
+  _unit(key, fallback = "") {
+    return (this._entity(key) && this._entity(key).attributes.unit_of_measurement) || fallback;
+  }
+
+  _number(key, digits = 1) {
+    const n = Number(this._state(key, ""));
+    return Number.isFinite(n) ? n.toLocaleString("de-DE", {minimumFractionDigits: digits, maximumFractionDigits: digits}) : "—";
+  }
+
+  _remember() {
+    ["outside", "boiler", "power", "room", "flow", "dhw"].forEach((key) => {
+      const n = Number(this._state(key, ""));
+      if (!Number.isFinite(n)) return;
+      if (this._last[key] === n) return;
+      this._history[key] = this._history[key] || [];
+      this._history[key].push(n);
+      if (this._history[key].length > 36) this._history[key].shift();
+      this._last[key] = n;
+    });
+  }
+
+  _spark(key, color) {
+    const values = this._history[key] || [];
+    if (values.length < 2) return '<div class="spark"></div>';
+    const low = Math.min.apply(null, values);
+    const high = Math.max.apply(null, values);
+    const spread = high - low || 1;
+    const points = values.map((value, index) => {
+      return (index / (values.length - 1) * 100) + "," + (30 - (value - low) / spread * 25);
+    }).join(" ");
+    return '<svg class="spark" viewBox="0 0 100 32" preserveAspectRatio="none"><polyline points="' + points + '" fill="none" stroke="' + color + '" stroke-width="1.8" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  }
+
+  _tile(title, key, color, tint, unit, digits) {
+    return '<article class="tile" style="--accent:' + color + ';--tint:' + tint + '">' +
+      '<div class="tile-head"><span>' + title + '</span><b>◉</b></div>' +
+      '<div class="value">' + this._number(key, digits) + '<small>' + this._unit(key, unit) + '</small></div>' +
+      this._spark(key, color) + '</article>';
+  }
+
+  _mini(title, key, unit, digits) {
+    return '<div class="mini"><label>' + title + '</label><strong>' + this._number(key, digits) + '<small>' + this._unit(key, unit) + '</small></strong></div>';
+  }
+
+  _on(key) {
+    const state = this._state(key, "");
+    return state === "on" || state === "true";
+  }
+
+  _switch(key, title, icon) {
+    const entity = this._entity(key);
+    if (!entity) return '<div class="control"><span>' + icon + ' ' + title + '</span><em>Entität nicht gefunden</em></div>';
+    const active = entity.state === "on";
+    return '<div class="control"><span>' + icon + ' ' + title + '</span><button data-entity="' + this._ids()[key] + '" class="' + (active ? "active" : "") + '">' + (active ? "Ein" : "Aus") + '</button></div>';
+  }
+
+  _climate(key, title) {
+    const entity = this._entity(key);
+    if (!entity) return '<div class="control"><span>' + title + '</span><em>Entität nicht gefunden</em></div>';
+    const current = entity.attributes.temperature;
+    return '<div class="climate"><div><label>' + title + '</label><strong>' + (current == null ? "—" : current) + ' °C</strong></div>' +
+      '<div class="climate-buttons"><button data-climate="' + this._ids()[key] + '" data-step="-1">−</button><button data-climate="' + this._ids()[key] + '" data-step="1">+</button></div></div>';
+  }
+
+  _render() {
+    if (!this.shadowRoot || !this._hass) return;
+    const fault = this._on("fault");
+    const burner = this._on("burner");
+    const status = this._state("status", "Heizstatus nicht verfügbar");
+    const content = `
+      <style>
+        :host{display:block;color:#202936;font-family:Roboto,"Segoe UI",Arial,sans-serif}
+        *{box-sizing:border-box}
+        .page{background:#f3f5f8;min-height:100vh;padding:22px;max-width:1800px;margin:0 auto}
+        header{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:0 2px 20px}
+        .brand{display:flex;align-items:center;gap:13px;font-size:21px;font-weight:650;letter-spacing:-.3px}
+        .logo{width:45px;height:45px;border-radius:14px;background:#168f8b;color:#fff;display:grid;place-items:center;font-size:24px}
+        .sub{font-size:12px;color:#778294;font-weight:400;margin-top:3px}
+        .nav{display:flex;gap:22px;color:#687386;font-size:14px;font-weight:600}
+        .nav span:first-child{color:#176b9e;border-bottom:2px solid #1675ad;padding-bottom:8px}
+        .connection{font-size:12px;color:#247746;background:#e8f4ec;padding:8px 12px;border-radius:18px;white-space:nowrap}
+        .tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+        .tile{background:linear-gradient(145deg,var(--tint),#fff 75%);border:1px solid #dfe5ec;border-radius:20px;padding:17px 19px;box-shadow:0 2px 5px #1d2b3a12;min-width:0}
+        .tile-head{display:flex;justify-content:space-between;align-items:center;color:#5d6878;font-size:12px;font-weight:650;letter-spacing:.7px}
+        .tile-head b{width:32px;height:32px;border-radius:11px;background:var(--tint);color:var(--accent);display:grid;place-items:center;font-size:18px}
+        .value{font-size:32px;line-height:1.35;font-weight:350;white-space:nowrap}
+        .value small{font-size:14px;color:#687386;margin-left:5px}
+        .spark{width:100%;height:36px;margin-top:8px;display:block;border-bottom:2px solid #d7e0e8}
+        .body{display:grid;grid-template-columns:minmax(0,2fr) minmax(290px,1fr);gap:14px;margin-top:16px}
+        .panel{background:#fff;border:1px solid #dfe5ec;border-radius:20px;padding:19px;box-shadow:0 2px 5px #1d2b3a0c;min-width:0}
+        .heading{font-size:12px;color:#586579;font-weight:700;letter-spacing:.8px;margin-bottom:16px}
+        .status{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:2px 0 18px}
+        .status-left{display:flex;align-items:center;gap:12px}
+        .dot{width:11px;height:11px;border-radius:50%;background:#21834a;box-shadow:0 0 0 4px #e8f4ec}
+        .dot.bad{background:#c64b42;box-shadow:0 0 0 4px #fbecea}
+        .muted{font-size:12px;color:#778294;margin-top:4px}
+        .pill{font-size:11px;font-weight:650;padding:8px 12px;border-radius:20px;background:#e8f4ec;color:#247746}
+        .pill.bad{background:#fcebea;color:#a33d36}
+        .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
+        .mini{background:#f8fafc;border:1px solid #edf0f4;border-radius:14px;padding:13px}
+        .mini label,.climate label{display:block;color:#7b8795;font-size:10px;letter-spacing:.55px;margin-bottom:6px}
+        .mini strong{font-size:22px;font-weight:500}
+        .mini small{font-size:12px;color:#788494;margin-left:4px}
+        .rule{height:1px;background:#e9edf2;margin:17px 0}
+        .control{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;font-size:13px}
+        button{border:1px solid #d7e0e8;border-radius:10px;background:#f7f9fb;padding:8px 14px;color:#596579;font-weight:650;cursor:pointer}
+        button.active{background:#e5f3ed;color:#23754c;border-color:#cce8d9}
+        button:disabled{opacity:.5;cursor:wait}
+        .climate{display:flex;align-items:center;justify-content:space-between;padding:9px 0}
+        .climate strong{font-size:20px;font-weight:500}
+        .climate-buttons{display:flex;gap:6px}
+        .climate-buttons button{font-size:18px;min-width:38px}
+        em{font-size:11px;color:#a16a2a;font-style:normal}
+        .footer{text-align:right;font-size:10px;color:#8993a0;padding:13px 3px}
+        @media(max-width:900px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.body{grid-template-columns:1fr}.nav{display:none}}
+        @media(max-width:520px){.page{padding:10px}.tiles{gap:8px}.tile{padding:12px}.value{font-size:26px}.panel{padding:14px}.connection{display:none}}
+      </style>
+      <main class="page">
+        <header>
+          <div class="brand"><div class="logo">♨</div><div>VITODENS COCKPIT<div class="sub">Viessmann Vitodens · ESP32 / ESPHome</div></div></div>
+          <nav class="nav"><span>⌂ Übersicht</span><span>♨ Heizung</span><span>◉ Warmwasser</span><span>▤ Diagnose</span></nav>
+          <div class="connection">● Home Assistant verbunden</div>
+        </header>
+        <section class="tiles">
+          ${this._tile("AUSSENTEMPERATUR","outside","#0876b5","#eaf3fa","°C",1)}
+          ${this._tile("KESSELTEMPERATUR","boiler","#8752c7","#f2ecfa","°C",1)}
+          ${this._tile("BRENNERLEISTUNG","power","#178f83","#e8f4f2","%",0)}
+          ${this._tile("VORLAUFTEMPERATUR","flow","#c17a16","#f8f1e5","°C",1)}
+        </section>
+        <section class="body">
+          <div class="panel">
+            <div class="heading">HEIZUNGSÜBERSICHT</div>
+            <div class="status">
+              <div class="status-left"><span class="dot ${fault ? "bad" : ""}"></span><div><strong>${status}</strong><div class="muted">${burner ? "Brenner läuft" : "Brenner aktuell aus"}</div></div></div>
+              <span class="pill ${fault ? "bad" : ""}">${fault ? "Störung erkannt" : "Anlage ohne Störung"}</span>
+            </div>
+            <div class="grid">
+              ${this._mini("RAUMTEMPERATUR","room","°C",1)}
+              ${this._mini("WARMWASSER SPEICHER","dhw","°C",1)}
+              ${this._mini("BRENNERSTARTS","starts","",0)}
+              ${this._mini("BRENNER BETRIEBSSTUNDEN","runtime","h",1)}
+              ${this._mini("PUMPENDREHZAHL","pump","%",0)}
+              ${this._mini("HEIZKURVE NEIGUNG","slope","",1)}
+            </div>
+            <div class="rule"></div>
+            <div class="heading">TEMPERATURREGELUNG</div>
+            ${this._climate("roomClimate","Raumthermostat")}
+            ${this._climate("dhwClimate","Warmwasser-Solltemperatur")}
+          </div>
+          <div class="panel">
+            <div class="heading">SCHNELLSTEUERUNG</div>
+            ${this._switch("eco","Sparbetrieb","☾")}
+            ${this._switch("party","Partybetrieb","✦")}
+            <div class="rule"></div>
+            <div class="heading">PUMPENSTATUS</div>
+            ${this._switch("dhwPump","Speicherladepumpe","♨")}
+            ${this._switch("circulation","Zirkulationspumpe","↻")}
+            <div class="rule"></div>
+            <div class="heading">HEIZKURVE</div>
+            <div class="control"><span>Neigung</span><strong>${this._state("slope")}</strong></div>
+            <div class="control"><span>Niveau</span><strong>${this._state("level")}</strong></div>
+            <div class="rule"></div>
+            <div class="heading">STÖRUNGSDIAGNOSE</div>
+            <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
+          </div>
+        </section>
+        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.1.0</div>
+      </main>`;
+    this.shadowRoot.querySelectorAll("[data-entity]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        const entityId = button.getAttribute("data-entity");
+        const state = this._hass.states[entityId];
+        if (!state) return;
+        button.disabled = true;
+        try {
+          await this._hass.callService("switch", state.state === "on" ? "turn_off" : "turn_on", {entity_id: entityId});
+        } finally {
+          button.disabled = false;
+        }
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-climate]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        const entityId = button.getAttribute("data-climate");
+        const state = this._hass.states[entityId];
+        if (!state || state.attributes.temperature == null) return;
+        const step = Number(button.getAttribute("data-step"));
+        const next = Math.round((Number(state.attributes.temperature) + step) * 2) / 2;
+        button.disabled = true;
+        try {
+          await this._hass.callService("climate", "set_temperature", {entity_id: entityId, temperature: next});
+        } finally {
+          button.disabled = false;
+        }
+      });
+    });
+  }
+}
+if (!customElements.get("vitodens-cockpit-panel")) {
+  customElements.define("vitodens-cockpit-panel", VitodensCockpitPanel);
+}
