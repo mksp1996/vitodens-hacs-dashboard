@@ -42,9 +42,70 @@ class VitodensCockpitPanel extends HTMLElement {
     };
   }
 
+  _entityDomains() {
+    return {
+      status:["sensor"], outside:["sensor"], boiler:["sensor"], power:["sensor"],
+      room:["sensor"], roomClimate:["climate"], flow:["sensor"], dhw:["sensor"],
+      dhwClimate:["climate"], burner:["binary_sensor"], fault:["binary_sensor","sensor"],
+      pump:["sensor"], starts:["sensor"], runtime:["sensor"], eco:["switch","input_boolean"],
+      party:["switch","input_boolean"], slope:["number","sensor"], level:["number","sensor"],
+      dhwPump:["binary_sensor","switch"], circulation:["binary_sensor","switch"]
+    };
+  }
+
+  _entityAliases() {
+    return {
+      status:["heizstatus","heating status","betriebsart heizung"],
+      outside:["aussentemperatur","outdoor temperature","outside temperature","aussen temperatur"],
+      boiler:["kesseltemperatur","boiler temperature","kessel temp"],
+      power:["brennerleistung","burner power","modulation","brenner modulation"],
+      room:["raumtemperatur ist","ist raumtemperatur","room temperature","temperatur wohnraum"],
+      roomClimate:["raumthermostat","room thermostat","heizthermostat"],
+      flow:["vorlauftemperatur","flow temperature","heizkreis vorlauf"],
+      dhw:["warmwasserspeicher temperatur","speichertemperatur","warmwasser temperatur","dhw temperature"],
+      dhwClimate:["warmwasserthermostat","warmwasser soll","dhw thermostat"],
+      burner:["brennerstatus","brenner status","burner status","brenner aktiv"],
+      fault:["heizungsstorung","heizungsstorung","heizung storung","heating fault","fehler heizung"],
+      pump:["pumpendrehzahl","pump speed","umwalzpumpe drehzahl"],
+      starts:["brennerstarts","brenner starts","burner starts"],
+      runtime:["brennerbetriebsstunden","brenner betriebsstunden","burner hours","burner runtime"],
+      eco:["sparbetrieb","eco mode","reduzierter betrieb"],
+      party:["partybetrieb","party mode"],
+      slope:["heizkurve neigung","heizkurvenneigung","heating curve slope"],
+      level:["heizkurve niveau","heizkurvenniveau","heating curve level"],
+      dhwPump:["speicherladepumpe","ww speicherladepumpe","warmwasser ladepumpe","dhw pump"],
+      circulation:["zirkulationspumpe","circulation pump"]
+    };
+  }
+
+  _normalize(value) {
+    return String(value || "").toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g,"").replace(/[^a-z0-9]+/g," ").trim();
+  }
+
+  _resolvedId(key) {
+    const states = this._hass && this._hass.states;
+    if (!states) return this._resolvedId(key);
+    const preferred = this._resolvedId(key);
+    if (states[preferred]) return preferred;
+    const domains = this._entityDomains()[key] || [];
+    const aliases = (this._entityAliases()[key] || []).map(value => this._normalize(value));
+    const matches = [];
+    Object.entries(states).forEach(([entityId, entity]) => {
+      if (!domains.includes(entityId.split(".")[0])) return;
+      const name = entity.attributes && entity.attributes.friendly_name || "";
+      const haystack = this._normalize(entityId + " " + name);
+      let score = 0;
+      aliases.forEach(alias => { if (alias && haystack.includes(alias)) score = Math.max(score, alias.length); });
+      if (score) matches.push({entityId, score});
+    });
+    matches.sort((a,b) => b.score-a.score);
+    if (!matches.length || (matches.length > 1 && matches[0].score === matches[1].score)) return undefined;
+    return matches[0].entityId;
+  }
+
   _entity(key) {
-    const id = this._ids()[key];
-    return this._hass && this._hass.states ? this._hass.states[id] : undefined;
+    const id = this._resolvedId(key);
+    return id && this._hass && this._hass.states ? this._hass.states[id] : undefined;
   }
 
   _state(key, fallback = "—") {
@@ -110,7 +171,7 @@ class VitodensCockpitPanel extends HTMLElement {
     const entity = this._entity(key);
     if (!entity) return '<div class="control"><span>' + icon + ' ' + title + '</span><em>Entität nicht gefunden</em></div>';
     const active = entity.state === "on";
-    return '<div class="control"><span>' + icon + ' ' + title + '</span><button data-entity="' + this._ids()[key] + '" class="' + (active ? "active" : "") + '">' + (active ? "Ein" : "Aus") + '</button></div>';
+    return '<div class="control"><span>' + icon + ' ' + title + '</span><button data-entity="' + this._resolvedId(key) + '" class="' + (active ? "active" : "") + '">' + (active ? "Ein" : "Aus") + '</button></div>';
   }
 
   _binaryStatus(key, title, icon) {
@@ -125,7 +186,7 @@ class VitodensCockpitPanel extends HTMLElement {
     if (!entity) return '<div class="control"><span>' + title + '</span><em>Entität nicht gefunden</em></div>';
     const current = entity.attributes.temperature;
     return '<div class="climate"><div><label>' + title + '</label><strong>' + (current == null ? "—" : current) + ' °C</strong></div>' +
-      '<div class="climate-buttons"><button data-climate="' + this._ids()[key] + '" data-step="-1">−</button><button data-climate="' + this._ids()[key] + '" data-step="1">+</button></div></div>';
+      '<div class="climate-buttons"><button data-climate="' + this._resolvedId(key) + '" data-step="-1">−</button><button data-climate="' + this._resolvedId(key) + '" data-step="1">+</button></div></div>';
   }
 
   _render() {
@@ -230,7 +291,7 @@ class VitodensCockpitPanel extends HTMLElement {
             <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
           </div>
         </section>
-        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.1.3</div>
+        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.2.0</div>
       </main>`;
     this.shadowRoot.innerHTML = content;
 
