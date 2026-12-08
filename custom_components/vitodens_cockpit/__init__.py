@@ -41,7 +41,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         frontend_url_path=DOMAIN,
         sidebar_title=PANEL_TITLE,
         sidebar_icon=PANEL_ICON,
-        module_url=f"{PANEL_URL_PATH}/vitodens-panel.js?v=1.8.0",
+        module_url=f"{PANEL_URL_PATH}/vitodens-panel.js?v=1.8.1",
         embed_iframe=False,
         require_admin=False,
         config={},
