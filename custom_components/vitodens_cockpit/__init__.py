@@ -41,7 +41,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         frontend_url_path=DOMAIN,
         sidebar_title=PANEL_TITLE,
         sidebar_icon=PANEL_ICON,
-        module_url=f"{PANEL_URL_PATH}/vitodens-panel.js?v=2.0.0",
+        module_url=f"{PANEL_URL_PATH}/vitodens-panel.js?v=2.1.0",
         embed_iframe=False,
         require_admin=False,
         config={},
@@ -63,4 +63,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     frontend.async_remove_panel(hass, DOMAIN)
     hass.data.get(DOMAIN, {}).pop("panel_registered", None)
     return True
+
 
