@@ -9,6 +9,12 @@ class VitodensCockpitPanel extends HTMLElement {
     this._schedulePending = {};
     this._scheduleStatus = {};
     this._scheduleType = "heating";
+    this._weekSelected=null;
+    this._weekCopyTargets=[];
+    this._weekMessage="";
+    this._weekSaving=false;
+    this._weekDrag=null;
+    this._weekPointer=false;
     this._activePage = "overview";
     this._curveDraft = {};
     this._curvePending = {};
@@ -21,14 +27,8 @@ class VitodensCockpitPanel extends HTMLElement {
     this._hass = hass;
     this._remember();
     this._reconcileControls();
-    Object.entries(this._schedulePending || {}).forEach(([id, pending]) => {
-      const actual = hass.states[id] && hass.states[id].state;
-      if (actual != null && !["unknown","unavailable"].includes(actual) && this._canonicalSchedule(actual) === this._canonicalSchedule(pending.value)) {
-        delete this._schedulePending[id];
-        delete this._scheduleDraft[id];
-        this._scheduleStatus[id] = "Gespeichert und zurückgelesen";
-      }
-    });
+    this._weekReconcile();
+    if(this._weekDrag||this._weekPointer)return;
     const active = this.shadowRoot && this.shadowRoot.activeElement;
     if (active?.matches?.("[data-curve-input]")) { this._updateCurveLive(); return; }
     if (active?.matches?.("[data-schedule-input]")) return;
@@ -179,22 +179,261 @@ class VitodensCockpitPanel extends HTMLElement {
     return '<div class="timeline" aria-hidden="true">'+spans+'</div><div class="timeline-labels"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>';
   }
 
+  _weekDays() { return ["Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag","Sonntag"]; }
+
+  _weekNow() {
+    const options={weekday:"short",hour:"2-digit",minute:"2-digit",hourCycle:"h23"};
+    const zone=this._hass?.config?.time_zone;
+    let parts;
+    try{parts=new Intl.DateTimeFormat("en-US",{...options,...(zone?{timeZone:zone}:{})}).formatToParts(new Date());}
+    catch{parts=new Intl.DateTimeFormat("en-US",options).formatToParts(new Date());}
+    const part=k=>parts.find(p=>p.type===k)?.value;
+    return {day:["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].indexOf(part("weekday")),minute:(Number(part("hour"))%24)*60+Number(part("minute"))};
+  }
+
+  _weekMinute(raw) {
+    const m=String(raw).match(/^(\d{2}):(\d{2})$/);
+    if(!m)return NaN;
+    const h=Number(m[1]),min=Number(m[2]);
+    return h<24&&min<60?h*60+min:NaN;
+  }
+
+  _weekTime(n) {
+    if(!Number.isFinite(n))return "";
+    return String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0");
+  }
+
+  _weekSlots(raw) {
+    const normalized=this._canonicalSchedule(raw);
+    if(!normalized)return [];
+    const slots=normalized.split(" ").map(token=>{
+      const match=token.match(/^(\d{2}:\d{2})-(\d{2}:\d{2})$/);
+      return match?{start:this._weekMinute(match[1]),end:this._weekMinute(match[2])}:null;
+    });
+    return slots.every(p=>p&&Number.isFinite(p.start)&&Number.isFinite(p.end))?slots:null;
+  }
+
+  _weekSerialize(slots) {
+    return slots.length?slots.map(p=>this._weekTime(p.start)+"-"+this._weekTime(p.end)).join(" "):"-";
+  }
+
+  _weekDay(index,type=this._scheduleType) {
+    const id=this._scheduleEntity(type,index), entity=id&&this._hass.states[id];
+    const available=!!entity&&!["unknown","unavailable"].includes(entity.state);
+    const raw=available?String(entity.state??""):"";
+    const draft=id&&this._scheduleDraft[id]!==undefined?this._scheduleDraft[id]:raw;
+    const normalized=this._canonicalSchedule(draft)||"-";
+    const dirty=available&&this._canonicalSchedule(draft)!==this._canonicalSchedule(raw);
+    return {index,id,available,raw,draft,normalized,dirty,valid:available&&this._validSchedule(normalized),pending:!!this._schedulePending[id],slots:this._weekSlots(draft),status:this._scheduleStatus[id]||""};
+  }
+
+  _weekSetDraft(index,value) {
+    const d=this._weekDay(index);
+    if(!d.available||d.pending||this._weekSaving)return false;
+    this._scheduleDraft[d.id]=String(value);
+    delete this._scheduleStatus[d.id];
+    this._weekMessage="";
+    return true;
+  }
+
+  _weekSelect(index) {
+    this._weekSelected=index;this._weekCopyTargets=[];this._weekMessage="";this._weekRender();
+  }
+
+  _weekRender() {
+    const old=this._forceRender;this._forceRender=true;
+    try{this._render();}finally{this._forceRender=old;}
+  }
+
+  _weekChangeSlot(index,slot,field,value) {
+    const d=this._weekDay(index),slots=d.slots;
+    const minutes=this._weekMinute(value);
+    if(!slots||!slots[slot]||!Number.isFinite(minutes))return false;
+    slots[slot]={...slots[slot],[field]:minutes};
+    // Keep an invalid intermediate draft so start and end can be corrected separately.
+    return this._weekSetDraft(index,this._weekSerialize(slots));
+  }
+
+  _weekAdd(index) {
+    const d=this._weekDay(index),slots=d.slots;
+    if(!d.valid||!slots||slots.length>=4)return;
+    const sorted=slots.slice().sort((a,b)=>a.start-b.start);
+    let at=360;
+    const gaps=[];
+    let cursor=0;
+    for(const slot of sorted){if(slot.start-cursor>=10)gaps.push([cursor,slot.start]);cursor=slot.end;}
+    if(1430-cursor>=10)gaps.push([cursor,1430]);
+    const gap=gaps.find(([a,b])=>Math.max(at,a)+60<=b)||gaps.find(([a,b])=>b-a>=60)||gaps[0];
+    if(!gap){this._weekMessage="Kein freier Zeitraum von mindestens 10 Minuten.";return;}
+    at=Math.min(Math.max(at,gap[0]),gap[1]-10);
+    if(gap[1]-at<60&&gap[1]-gap[0]>=60)at=gap[1]-60;
+    const next=[...slots,{start:at,end:Math.min(at+60,gap[1])}].sort((a,b)=>a.start-b.start);
+    this._weekSetDraft(index,this._weekSerialize(next));
+  }
+
+  _weekRemove(index,slot) {
+    const slots=this._weekDay(index).slots;
+    if(!slots||!slots[slot])return;
+    this._weekSetDraft(index,this._weekSerialize(slots.filter((_,i)=>i!==slot)));
+  }
+
+  _weekDragSlots(index,slot,delta) {
+    const d=this._weekDay(index),slots=d.slots;
+    if(!d.valid||!slots?.[slot])return null;
+    const p=slots[slot],lower=slot?slots[slot-1].end:0,upper=slot<slots.length-1?slots[slot+1].start:1430;
+    const shift=Math.max(lower-p.start,Math.min(upper-p.end,Math.round(delta/10)*10));
+    return slots.map((s,i)=>i===slot?{start:s.start+shift,end:s.end+shift}:s);
+  }
+
+  _weekChooseTargets(kind) {
+    const selected=this._weekSelected;
+    const candidates=kind==="weekdays"?[0,1,2,3,4]:kind==="weekend"?[5,6]:[0,1,2,3,4,5,6];
+    this._weekCopyTargets=candidates.filter(i=>i!==selected&&this._weekDay(i).available&&!this._weekDay(i).pending);
+    this._weekMessage="";
+  }
+
+  _weekCopy() {
+    const source=this._weekDay(this._weekSelected);
+    if(!source.valid||source.pending||this._weekSaving)return;
+    let count=0;
+    for(const i of this._weekCopyTargets){
+      if(i!==source.index&&this._weekSetDraft(i,source.normalized))count++;
+    }
+    this._weekMessage=count?count+" Tag"+(count===1?"":"e")+" als Entwurf übernommen. Noch nicht gespeichert.":"Keine verfügbaren Zieltage ausgewählt.";
+    this._weekCopyTargets=[];
+  }
+
+  _weekFinish(id,pending,success,message) {
+    if(this._schedulePending[id]!==pending)return;
+    clearTimeout(pending.timer);delete this._schedulePending[id];
+    if(success&&this._scheduleDraft[id]!==undefined&&this._canonicalSchedule(this._scheduleDraft[id])===this._canonicalSchedule(pending.value))delete this._scheduleDraft[id];
+    this._scheduleStatus[id]=message;
+    pending.resolve(success);
+  }
+
+  _weekReconcile() {
+    for(const [id,pending] of Object.entries(this._schedulePending)){
+      const actual=this._hass.states[id]?.state;
+      if(actual!=null&&!["unknown","unavailable"].includes(actual)&&this._canonicalSchedule(actual)===this._canonicalSchedule(pending.value))this._weekFinish(id,pending,true,"Gespeichert und zurückgelesen");
+    }
+  }
+
+  async _weekSaveDay(index,type=this._scheduleType) {
+    const d=this._weekDay(index,type);
+    if(!d.available||!d.valid||!d.dirty||d.pending||!d.id?.startsWith("text."))return false;
+    let resolve;
+    const done=new Promise(r=>resolve=r), pending={value:d.normalized,resolve};
+    this._schedulePending[d.id]=pending;
+    this._scheduleStatus[d.id]="Warte auf Rücklesen …";
+    pending.timer=setTimeout(()=>{
+      this._weekFinish(d.id,pending,false,"Keine passende Rückmeldung – Entwurf bleibt erhalten.");
+      this._weekRender();
+    },20000);
+    this._weekRender();
+    try{
+      // Do not wait for service completion before listening for the device state.
+      Promise.resolve(this._hass.callService("text","set_value",{entity_id:d.id,value:d.normalized})).then(()=>this._weekReconcile()).catch(error=>{
+        this._weekFinish(d.id,pending,false,"Schreiben fehlgeschlagen – Entwurf bleibt erhalten.");
+        this._weekRender();console.error("Vitodens Cockpit: Zeitplan",error);
+      });
+    }catch(error){this._weekFinish(d.id,pending,false,"Schreiben fehlgeschlagen – Entwurf bleibt erhalten.");}
+    const result=await done;
+    this._weekRender();return result;
+  }
+
+  async _weekSaveAll() {
+    if(this._weekSaving)return;
+    const type=this._scheduleType, days=this._weekDays().map((_,i)=>this._weekDay(i,type)).filter(d=>d.dirty);
+    if(!days.length||days.some(d=>!d.valid||d.pending))return;
+    this._weekSaving=true;this._weekMessage="Speichere Änderungen nacheinander …";this._weekRender();
+    let count=0;
+    try{
+      for(const day of days){if(!await this._weekSaveDay(day.index,type))break;count++;}
+      this._weekMessage=count===days.length?count+" Tag"+(count===1?"":"e")+" gespeichert und zurückgelesen.":count+" von "+days.length+" Tagen bestätigt. Die übrigen Entwürfe bleiben erhalten.";
+    }finally{this._weekSaving=false;this._weekRender();}
+  }
+
   _scheduleCard() {
-    const days = ["Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag","Sonntag"];
-    const types = this._scheduleDefinitions();
-    const selected = this._scheduleType;
-    const tabs = Object.entries(types).map(([key,item]) => '<button class="schedule-tab ' + (selected === key ? "selected" : "") + '" data-schedule-type="' + key + '">' + item.label + '</button>').join("");
-    const rows = days.map((day,index) => {
-      const id = this._scheduleEntity(selected,index);
-      const entity = id && this._hass.states[id];
-      const raw = this._scheduleDraft[id] !== undefined ? this._scheduleDraft[id] : (entity && entity.state && !["unknown","unavailable"].includes(entity.state) ? entity.state : "");
-      const available = !!id && !["unknown","unavailable"].includes(entity.state);
-      const valid = available && this._validSchedule(raw) && this._scheduleDraft[id] !== undefined;
-      const status = id && this._scheduleStatus[id] || "";
-      const safe = String(raw).replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;");
-      return '<div class="schedule-row"><div class="schedule-day"><strong>' + day + '</strong><small>' + (id ? this._escape(entity.state || "Keine Zeitfenster") : "Entität nicht gefunden") + '</small></div><label class="schedule-text-field"><span>Zeitfenster (mehrere mit Leerzeichen trennen)</span><input type="text" data-schedule-input="' + (id || "") + '" value="' + safe + '" placeholder="06:30-13:30 21:00-23:30" autocomplete="off" ' + (available && !this._schedulePending[id] ? "" : "disabled") + '>' + this._timeline(raw) + '</label><button class="schedule-save" data-schedule-save="' + (id || "") + '" ' + (valid && !this._schedulePending[id] ? "" : "disabled") + '>Speichern</button><small class="schedule-status">' + status + '</small></div>';
+    const days=this._weekDays(),now=this._weekNow(),type=this._scheduleType,selected=this._weekSelected??Math.max(0,now.day);
+    this._weekSelected=selected;
+    const week=days.map((_,i)=>this._weekDay(i)), d=week[selected],busy=this._weekSaving;
+    const dirty=week.filter(day=>day.dirty),invalid=dirty.some(day=>!day.valid),anyPending=week.some(day=>day.pending);
+    const locked=busy||!d.available||d.pending;
+    const tabs=Object.entries(this._scheduleDefinitions()).map(([key,item])=>'<button data-schedule-type="'+key+'" class="week-tab '+(type===key?"selected":"")+'" aria-pressed="'+(type===key)+'" '+(busy?"disabled":"")+'>'+this._escape(item.label)+'</button>').join("");
+    const hourTicks=[0,6,12,18,24];
+    const axis='<div class="week-axis"><span></span><div>'+hourTicks.map(h=>'<span style="left:'+h/24*100+'%">'+String(h).padStart(2,"0")+':00</span>').join("")+'</div><span></span></div>';
+    const weekRows=week.map(day=>{
+      const today=day.index===now.day,confirmed=this._weekSlots(day.raw)||[],active=today&&day.available&&confirmed.some(p=>now.minute>=p.start&&now.minute<p.end);
+      const blocks=(day.slots||[]).map((slot,i)=>{
+        if(slot.start>=slot.end||slot.start<0||slot.end>1430)return "";
+        const isActive=active&&!day.dirty&&now.minute>=slot.start&&now.minute<slot.end;
+        return '<button class="week-block '+(day.dirty?"draft ":"")+(isActive?"running":"")+'" style="left:'+slot.start/14.4+'%;width:'+(slot.end-slot.start)/14.4+'%" data-week-block="'+day.index+':'+i+'" title="'+this._weekTime(slot.start)+' – '+this._weekTime(slot.end)+'" aria-label="'+days[day.index]+' '+this._weekTime(slot.start)+' bis '+this._weekTime(slot.end)+'" '+(!day.valid||day.pending||busy?"disabled":"")+'><span>'+this._weekTime(slot.start)+'–'+this._weekTime(slot.end)+'</span></button>';
+      }).join("");
+      const marker=today&&Number.isFinite(now.minute)?'<span class="week-now" style="left:'+now.minute/14.4+'%" title="Jetzt '+this._weekTime(now.minute)+'"></span>':"";
+      const failed=day.status.includes("fehlgeschlagen")||day.status.includes("Keine passende");
+      const note=!day.available?"Nicht verfügbar":day.pending?"Warte …":day.dirty?(failed?"Nicht bestätigt":day.valid?"Entwurf":"Ungültig"):active?"Jetzt aktiv":day.slots?.length?day.slots.length+" Fenster":"Aus";
+      return '<div class="week-row '+(today?"today ":"")+(day.index===selected?"chosen":"")+'" data-week-row="'+day.index+'"><button class="week-day" data-week-day="'+day.index+'" aria-pressed="'+(day.index===selected)+'" '+(busy?"disabled":"")+'><span class="week-day-long">'+days[day.index]+'</span><span class="week-day-short">'+days[day.index].slice(0,2)+'</span>'+(today?'<i></i>':'')+'</button><div class="week-track" data-week-track="'+day.index+'">'+blocks+marker+'</div><span class="week-row-status '+(active&&!day.dirty?"week-active":"")+'">'+note+'</span></div>';
     }).join("");
-    return '<section class="panel schedule-panel" id="schedules"><div class="schedule-heading"><div><h2>Wochenprogramm</h2><div class="schedule-description">Zeitfenster direkt in den ESPHome-Text-Entitäten bearbeiten</div></div></div><div class="schedule-tabs">' + tabs + '</div><div class="schedule-rows">' + rows + '</div><div class="schedule-note">Bis zu vier Zeitfenster pro Tag, in 10-Minuten-Schritten. Beispiel: 06:30-13:30 21:00-23:30. Ein einzelnes „-“ deaktiviert alle Zeitfenster. Bestätigung erfolgt erst nach Rückmeldung der Entität.</div></section>';
+    const slots=d.slots||[];
+    const slotRows=slots.map((p,i)=>'<div class="week-slot"><span class="week-slot-number">'+(i+1)+'</span><label>Von<input type="time" step="600" data-week-time="'+i+':start" data-schedule-input value="'+this._weekTime(p.start)+'" '+(locked?"disabled":"")+'></label><label>Bis<input type="time" step="600" data-week-time="'+i+':end" data-schedule-input value="'+this._weekTime(p.end)+'" '+(locked?"disabled":"")+'></label><button data-week-remove="'+i+'" class="week-remove" aria-label="Zeitfenster '+(i+1)+' entfernen" '+(locked?"disabled":"")+'>'+this._icon("close")+'</button></div>').join("");
+    const editor='<section class="panel week-editor"><div class="week-editor-head"><div><h2>'+days[selected]+(selected===now.day?' <span class="week-today-label">Heute</span>':'')+'</h2><p class="week-muted">'+(d.available?"Gespeichert: "+this._escape(this._canonicalSchedule(d.raw)||"Keine Zeitfenster"):"Entität nicht verfügbar")+'</p></div><button data-week-add '+(locked||!d.valid||slots.length>=4?"disabled":"")+'>'+this._icon("plus")+' Zeitfenster</button></div>'+(!d.slots?'<p class="week-muted">Der vorhandene Wert kann nicht als Zeitblöcke angezeigt werden. Bearbeite ihn über die Texteingabe.</p>':slots.length?slotRows:'<div class="week-empty">Keine Zeitfenster</div>')+'<details class="week-text" '+(!d.slots?"open":"")+'><summary>Als Text bearbeiten</summary><input type="text" data-week-raw data-schedule-input value="'+this._escape(d.normalized)+'" placeholder="06:30-13:30 21:00-23:30" '+(locked?"disabled":"")+'><button data-week-raw-apply '+(locked?"disabled":"")+'>In Entwurf übernehmen</button></details>'+(!d.valid&&d.available?'<p class="week-error" role="alert">Ungültige Zeiten: maximal 4 sortierte, nicht überlappende Zeitfenster in 10-Minuten-Schritten; Ende spätestens 23:50.</p>':"")+'<div class="week-editor-actions"><button data-week-reset '+(locked||!d.dirty?"disabled":"")+'>Verwerfen</button><button class="week-primary" data-week-save '+(locked||!d.valid||!d.dirty?"disabled":"")+'>Tag speichern</button></div><p class="week-muted" role="status">'+this._escape(d.status||"")+'</p></section>';
+    const targets=week.map(day=>'<button data-week-target="'+day.index+'" aria-pressed="'+this._weekCopyTargets.includes(day.index)+'" class="'+(this._weekCopyTargets.includes(day.index)?"selected":"")+'" '+(day.index===selected||!day.available||day.pending||locked?"disabled":"")+'>'+days[day.index].slice(0,2)+'</button>').join("");
+    const copy='<section class="panel week-copy"><h2>Auf andere Tage kopieren</h2><p class="week-muted">Zeitfenster von '+days[selected]+' als Entwurf auf ausgewählte Tage übernehmen.</p><div class="week-presets">'+[["weekdays","Mo–Fr"],["weekend","Sa–So"],["all","Alle Tage"]].map(([key,label])=>'<button data-week-preset="'+key+'" '+(locked?"disabled":"")+'>'+label+'</button>').join("")+'</div><div class="week-targets">'+targets+'</div><button class="week-primary" data-week-copy '+(locked||!d.valid||!this._weekCopyTargets.length?"disabled":"")+'>Ausgewählte Tage übernehmen</button></section>';
+    return '<div class="week-shell"><section class="panel week-overview"><div class="week-header"><div><h2>Wochenprogramm</h2><p class="week-muted">Zeitblöcke auswählen oder horizontal verschieben · 10-Minuten-Raster</p></div><div class="week-tabs">'+tabs+'</div></div>'+axis+weekRows+'<div class="week-legend"><span><i></i>Gespeichert</span><span><i class="draft"></i>Entwurf</span><span><i class="running"></i>Aktuelles Zeitfenster laut Plan</span><span><i class="now"></i>Jetzt · '+this._weekTime(now.minute)+'</span></div><div class="week-footer"><div><strong>'+dirty.length+' '+(dirty.length===1?"Tag geändert":"Tage geändert")+'</strong><p class="week-muted">Änderungen werden erst beim Speichern übertragen.</p></div><button class="week-primary" data-week-save-all '+(!dirty.length||invalid||anyPending||busy?"disabled":"")+'>'+(busy?"Speichere …":"Alle Änderungen speichern")+'</button></div><p class="week-muted" role="status">'+this._escape(this._weekMessage||"")+'</p></section><div class="week-edit-grid">'+editor+copy+'</div></div>';
+  }
+
+  _bindWeek() {
+    const root=this.shadowRoot;
+    const render=()=>this._weekRender();
+    // Avoid replacing a tapped control between pointerdown and click during live HA updates.
+    root.querySelector(".week-shell")?.addEventListener("pointerdown",()=>{
+      this._weekPointer=true;
+      const release=()=>{window.removeEventListener("pointerup",release,true);window.removeEventListener("pointercancel",release,true);setTimeout(()=>{this._weekPointer=false;},0);};
+      window.addEventListener("pointerup",release,true);window.addEventListener("pointercancel",release,true);
+    },true);
+    root.querySelectorAll("[data-schedule-type]").forEach(b=>b.addEventListener("click",()=>{if(this._weekSaving)return;this._scheduleType=b.dataset.scheduleType;this._weekCopyTargets=[];this._weekMessage="";render();}));
+    root.querySelectorAll("[data-week-day]").forEach(b=>b.addEventListener("click",()=>this._weekSelect(Number(b.dataset.weekDay))));
+    root.querySelectorAll("[data-week-track]").forEach(track=>track.addEventListener("click",e=>{if(e.target===track&&!this._weekSaving)this._weekSelect(Number(track.dataset.weekTrack));}));
+    root.querySelectorAll("[data-week-time]").forEach(input=>input.addEventListener("change",()=>{const [i,field]=input.dataset.weekTime.split(":");this._weekChangeSlot(this._weekSelected,Number(i),field,input.value);render();}));
+    root.querySelector("[data-week-add]")?.addEventListener("click",()=>{this._weekAdd(this._weekSelected);render();});
+    root.querySelectorAll("[data-week-remove]").forEach(b=>b.addEventListener("click",()=>{this._weekRemove(this._weekSelected,Number(b.dataset.weekRemove));render();}));
+    root.querySelector("[data-week-raw-apply]")?.addEventListener("click",()=>{const input=root.querySelector("[data-week-raw]");if(input){this._weekSetDraft(this._weekSelected,input.value.trim().replace(/\s+/g," ")||"-");render();}});
+    root.querySelector("[data-week-reset]")?.addEventListener("click",()=>{const d=this._weekDay(this._weekSelected);if(d.id&&!d.pending&&!this._weekSaving){delete this._scheduleDraft[d.id];delete this._scheduleStatus[d.id];render();}});
+    root.querySelector("[data-week-save]")?.addEventListener("click",()=>this._weekSaveDay(this._weekSelected));
+    root.querySelector("[data-week-save-all]")?.addEventListener("click",()=>this._weekSaveAll());
+    root.querySelectorAll("[data-week-preset]").forEach(b=>b.addEventListener("click",()=>{this._weekChooseTargets(b.dataset.weekPreset);render();}));
+    root.querySelectorAll("[data-week-target]").forEach(b=>b.addEventListener("click",()=>{const i=Number(b.dataset.weekTarget);this._weekCopyTargets=this._weekCopyTargets.includes(i)?this._weekCopyTargets.filter(j=>j!==i):[...this._weekCopyTargets,i];render();}));
+    root.querySelector("[data-week-copy]")?.addEventListener("click",()=>{this._weekCopy();render();});
+    root.querySelectorAll("[data-week-block]").forEach(block=>{
+      const [day,slot]=block.dataset.weekBlock.split(":").map(Number);
+      block.addEventListener("keydown",e=>{
+        if(e.key==="ArrowLeft"||e.key==="ArrowRight"){
+          e.preventDefault();const slots=this._weekDragSlots(day,slot,e.key==="ArrowLeft"?-10:10);
+          if(slots){this._weekSelected=day;this._weekCopyTargets=[];this._weekSetDraft(day,this._weekSerialize(slots));render();root.querySelector('[data-week-block="'+day+':'+slot+'"]')?.focus();}
+        }else if(e.key==="Enter"||e.key===" "){e.preventDefault();this._weekSelect(day);}
+      });
+      block.addEventListener("pointerdown",e=>{
+        if(e.button!==0||this._weekSaving||block.disabled)return;
+        const width=block.parentElement.getBoundingClientRect().width;
+        if(!width)return;
+        this._weekDrag={day,slot,x:e.clientX,width,pointer:e.pointerId,moved:false};
+        block.setPointerCapture(e.pointerId);
+      });
+      block.addEventListener("pointermove",e=>{
+        const drag=this._weekDrag;if(!drag||drag.pointer!==e.pointerId||drag.day!==day||drag.slot!==slot)return;
+        if(Math.abs(e.clientX-drag.x)<4&&!drag.moved)return;
+        drag.moved=true;const slots=this._weekDragSlots(day,slot,(e.clientX-drag.x)*1440/drag.width);
+        if(!slots)return;drag.slots=slots;const p=slots[slot];block.style.left=p.start/14.4+"%";block.querySelector("span").textContent=this._weekTime(p.start)+"–"+this._weekTime(p.end);
+      });
+      block.addEventListener("pointerup",e=>{
+        const drag=this._weekDrag;if(!drag||drag.pointer!==e.pointerId)return;this._weekDrag=null;
+        if(drag.moved&&drag.slots)this._weekSetDraft(day,this._weekSerialize(drag.slots));
+        this._weekSelect(day);
+      });
+      block.addEventListener("pointercancel",()=>{this._weekDrag=null;render();});
+      block.addEventListener("lostpointercapture",()=>{if(this._weekDrag){this._weekDrag=null;render();}});
+      block.addEventListener("click",e=>{if(e.detail===0)this._weekSelect(day);});
+    });
   }
 
   _entityDomains() {
@@ -855,6 +1094,10 @@ class VitodensCockpitPanel extends HTMLElement {
     .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px;margin-bottom:18px}.metric{display:flex;flex-direction:column;align-items:stretch;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:19px;min-width:0;padding:16px;box-shadow:var(--shadow);overflow:hidden;min-height:144px}.metric:hover{box-shadow:0 5px 20px #163c4e18}.metric-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:11px}.metric-icon{display:grid;place-items:center;width:39px;height:39px;border-radius:13px;background:color-mix(in srgb,var(--accent) 15%,var(--surface));color:var(--accent)}.chart-icon{color:var(--muted)}.chart-icon ha-icon{--mdc-icon-size:17px}.metric-label{color:var(--muted);font-size:12px;font-weight:600;overflow-wrap:anywhere}.metric-value{font-size:clamp(24px,3vw,35px);font-weight:700;letter-spacing:-1.1px;line-height:1.4;white-space:nowrap}.metric-value small{font-size:12px;letter-spacing:0;color:var(--muted);font-weight:500}.spark{height:23px;width:100%;display:block;margin-top:3px}.spark:empty{display:none}
     .split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px;margin-bottom:15px}.panel{padding:21px;border-radius:20px;border:1px solid var(--line);background:var(--surface);min-width:0;box-shadow:var(--shadow)}.panel h2{font-size:17px;font-weight:750;letter-spacing:-.3px;margin:0 0 15px}.panel .metrics{grid-template-columns:repeat(2,minmax(0,1fr));margin:0}.panel .metric{box-shadow:none;background:var(--soft);min-height:120px;padding:12px}.panel .metric-value{font-size:26px}.control,.climate{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:49px;padding:10px 0;border-bottom:1px solid var(--line)}.control:last-child,.climate:last-child{border-bottom:0}.control strong{text-align:right;font-size:13px;overflow-wrap:anywhere;min-width:0}.control>span:first-child{color:var(--muted);min-width:0}.climate label{display:block;color:var(--muted);font-size:12px;margin-bottom:3px}.climate strong{font-size:24px;letter-spacing:-.6px}.climate-buttons{display:flex;gap:7px}.climate-buttons button{width:45px;height:45px;font-size:22px;padding:0;background:var(--soft)}.control button.active{background:var(--goodbg);color:var(--good)}.text-link{display:flex;align-items:center;gap:5px;border:0;background:transparent;color:var(--brand);padding:10px 0 0;min-height:38px;font-size:13px}.text-link ha-icon{--mdc-icon-size:16px}em{font-size:11px;font-style:normal;color:var(--muted)}
     .schedule-panel{margin-bottom:18px}.schedule-description,.schedule-note,.schedule-day small,.schedule-status{font-size:12px;color:var(--muted)}.schedule-tabs{display:flex;gap:7px;flex-wrap:wrap;margin:15px 0 20px}.schedule-tab.selected{background:var(--goodbg);color:var(--brand);border-color:var(--brand)}.schedule-row{display:grid;grid-template-columns:112px minmax(0,1fr) auto;gap:8px 12px;align-items:center;padding:15px 0;border-top:1px solid var(--line)}.schedule-day strong,.schedule-day small{display:block;overflow-wrap:anywhere}.schedule-day small{margin-top:5px}.schedule-text-field{min-width:0}.schedule-text-field span{display:block;font-size:11px;color:var(--muted);margin-bottom:4px}.schedule-text-field input{width:100%;min-width:0;border:1px solid var(--line);border-radius:9px;background:var(--soft);color:var(--ink);font:inherit;padding:12px}.schedule-save{background:var(--brand);color:var(--surface);border:0;align-self:end}.schedule-status{grid-column:2/-1;min-height:14px}.schedule-note{line-height:1.55;margin-top:14px}.timeline{height:13px;position:relative;background:var(--soft);border:1px solid var(--line);border-radius:5px;overflow:hidden;margin-top:7px}.timeline span{position:absolute;height:100%;background:var(--brand);border-radius:2px}.timeline-labels{display:flex;justify-content:space-between;color:var(--muted);font-size:9px;margin-top:3px}
+    .week-shell{display:flex;flex-direction:column;gap:15px;min-width:0}.week-header,.week-editor-head,.week-footer{display:flex;justify-content:space-between;align-items:center;gap:14px}.week-header h2,.week-editor-head h2{margin-bottom:4px}.week-muted{font-size:12px;color:var(--muted);line-height:1.45;margin:3px 0}.week-tabs,.week-presets,.week-targets{display:flex;gap:6px;flex-wrap:wrap}.week-tabs{justify-content:flex-end}.week-tab.selected,.week-targets button.selected{color:var(--brand);background:var(--goodbg);border-color:var(--brand)}.week-overview{padding:21px}.week-axis,.week-row{display:grid;grid-template-columns:106px minmax(0,1fr) 113px;gap:10px;align-items:center}.week-axis{margin:23px 0 7px}.week-axis>div{height:20px;position:relative;color:var(--muted);font-size:11px}.week-axis>div span{position:absolute;transform:translateX(-50%);white-space:nowrap}.week-axis>div span:first-child{transform:none}.week-axis>div span:last-child{transform:translateX(-100%)}.week-row{padding:8px 0;border-top:1px solid var(--line);border-radius:8px}.week-row.chosen{background:var(--soft)}.week-day{display:flex;align-items:center;justify-content:flex-start;gap:6px;text-align:left;background:transparent;border:0;min-height:36px;padding:8px;font-size:13px;font-weight:650}.week-row.chosen .week-day{color:var(--brand)}.week-day i{background:var(--brand);width:6px;height:6px}.week-day-short{display:none}.week-track{height:38px;position:relative;background:var(--soft);border:1px solid var(--line);border-radius:8px;background-image:repeating-linear-gradient(to right,transparent 0,transparent calc(25% - 1px),var(--line) calc(25% - 1px),var(--line) 25%);overflow:hidden}.week-block{position:absolute;top:3px;bottom:3px;padding:0 3px;min-height:0;min-width:0;border:1px solid transparent;border-radius:5px;background:#087f72;color:#fff;cursor:grab;overflow:hidden;touch-action:pan-y;text-align:center;display:flex;align-items:center;justify-content:center;user-select:none;transition:none}.week-block span{font-size:10px;white-space:nowrap;pointer-events:none;overflow:hidden;text-overflow:clip}.week-block:hover{background:#09695e}.week-block:active{cursor:grabbing}.week-block.draft{background:#b97724;color:#fff}.week-block.running{background:#159a62;border:1px solid #fff9;box-shadow:0 0 0 1px #159a62}.week-now{position:absolute;top:0;bottom:0;width:2px;background:#e87945;pointer-events:none;z-index:2}.week-row-status{font-size:11px;color:var(--muted);overflow-wrap:anywhere;padding-right:4px}.week-active{color:var(--good);font-weight:750}.week-legend{display:flex;align-items:center;flex-wrap:wrap;gap:9px 16px;font-size:11px;color:var(--muted);margin:14px 0 19px}.week-legend span{display:inline-flex;align-items:center;gap:6px}.week-legend i{width:13px;height:9px;border-radius:3px;background:#087f72}.week-legend i.draft{background:#b97724}.week-legend i.running{background:#159a62}.week-legend i.now{width:2px;height:13px;background:#e87945}.week-footer{border-top:1px solid var(--line);padding-top:15px}.week-footer strong{font-size:14px}.week-primary{background:var(--brand);color:var(--surface);border-color:var(--brand)}.week-primary:hover{background:var(--brand);filter:brightness(.91)}.week-edit-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:start;gap:15px}.week-editor-head{align-items:flex-start;margin-bottom:16px}.week-today-label{font-size:10px;font-weight:600;background:var(--goodbg);color:var(--good);padding:4px 7px;border-radius:20px;vertical-align:middle}.week-slot{display:grid;grid-template-columns:26px minmax(0,1fr) minmax(0,1fr) 36px;gap:9px;align-items:end;padding:10px 0;border-bottom:1px solid var(--line)}.week-slot-number{color:var(--muted);font-size:12px;font-weight:650;align-self:center}.week-slot label{font-size:11px;color:var(--muted);min-width:0}.week-slot input,.week-text input{display:block;width:100%;min-width:0;padding:8px 9px;margin-top:4px;min-height:40px;border:1px solid var(--line);border-radius:9px;background:var(--soft);color:var(--ink);font:inherit;font-size:15px}.week-remove{padding:0;min-height:40px;color:var(--muted)}.week-empty{padding:22px;text-align:center;color:var(--muted);background:var(--soft);border-radius:10px}.week-text{margin-top:13px;color:var(--muted);font-size:12px}.week-text summary{cursor:pointer;padding:7px 0}.week-text button{margin-top:7px}.week-error{color:var(--bad);background:var(--badbg);border-radius:8px;padding:9px;font-size:12px;line-height:1.4}.week-editor-actions{display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--line);padding-top:15px;margin-top:13px}.week-presets{margin:16px 0 10px}.week-presets button{font-size:12px}.week-targets{margin-bottom:15px}.week-targets button{padding:8px;flex:1 0 34px;min-height:38px;font-size:12px}.week-copy>.week-primary{width:100%}
+    @media(max-width:850px){.week-header{align-items:flex-start;flex-direction:column;gap:10px}.week-tabs{justify-content:flex-start}.week-edit-grid{grid-template-columns:1fr}.week-axis,.week-row{grid-template-columns:70px minmax(0,1fr) 86px;gap:7px}.week-day{font-size:11px}}
+    @media(max-width:520px){.week-overview{padding:12px}.week-axis,.week-row{grid-template-columns:30px minmax(0,1fr) 61px;gap:5px}.week-day{font-size:12px;padding:4px 0}.week-day-long{display:none}.week-day-short{display:block}.week-row-status{font-size:9px;padding-right:0}.week-track{height:34px}.week-block span{display:none}.week-axis>div{font-size:9px}.week-footer{flex-direction:column;align-items:stretch}.week-tabs{width:100%;flex-wrap:nowrap;overflow-x:auto}.week-tab{font-size:11px;flex:1 0 auto;padding:9px}.week-editor-head{flex-wrap:wrap}.week-slot{grid-template-columns:16px minmax(0,1fr) minmax(0,1fr) 34px;gap:5px}.week-slot input{padding:6px;font-size:13px}.week-legend{gap:7px 11px;font-size:10px}.week-editor-actions button{flex:1}}
+
     .mode-current{display:flex;flex-direction:column;gap:4px;padding:13px 15px;background:var(--goodbg);border-radius:13px;margin:0 0 12px;color:var(--good)}
     .mode-state-label{font-size:11px;font-weight:600}.mode-current strong{font-size:18px;line-height:1.3}
     .mode-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.mode-option{display:flex;align-items:center;text-align:left;gap:8px;min-height:46px;padding:10px;font-size:12px;line-height:1.35;white-space:normal}.mode-option span{flex:1;min-width:0;overflow-wrap:anywhere}.mode-option ha-icon{--mdc-icon-size:18px;color:var(--muted)}.mode-option.selected{background:var(--goodbg);border-color:var(--brand);color:var(--brand)}.mode-option.selected ha-icon{color:var(--brand)}
@@ -879,7 +1122,7 @@ class VitodensCockpitPanel extends HTMLElement {
   `; }
 
   _render() {
-    if (!this.shadowRoot || !this._hass) return;
+    if (!this.shadowRoot || !this._hass || this._weekDrag && !this._forceRender) return;
     const page = this._activePage || "overview";
     const tabs = {overview:["Übersicht","view-dashboard-outline"],heating:["Heizung","radiator"],curve:["Heizkurve","chart-line"],hotwater:["Warmwasser","water-outline"],diagnostics:["Diagnose","pulse"],schedules:["Zeitpläne","calendar-clock"]};
     const m = (title,key,icon,color,unit,digits) => this._metric(title,key,icon,color,unit,digits);
@@ -909,7 +1152,7 @@ class VitodensCockpitPanel extends HTMLElement {
     const previous = this.shadowRoot.activeElement;
     if (previous && previous.matches && previous.matches("[data-schedule-input], [data-curve-input]") && !this._forceRender) return;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
-    this.shadowRoot.innerHTML = '<style>'+this._styles()+'</style><main class="page '+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"")+'"><div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.1.2</footer></div></main>';
+    this.shadowRoot.innerHTML = '<style>'+this._styles()+'</style><main class="page '+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"")+'"><div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.2.0</footer></div></main>';
 
     this.shadowRoot.querySelector(".nav").scrollLeft=navScroll;
     this.shadowRoot.querySelector("[data-dismiss]")?.addEventListener("click",()=>{this._notice="";this._render();});
@@ -920,8 +1163,8 @@ class VitodensCockpitPanel extends HTMLElement {
     this.shadowRoot.querySelectorAll("[data-page]").forEach(button => {
       button.addEventListener("click", () => {
         this._activePage = button.dataset.page;
-        if (this._activePage==="schedules" && page==="hotwater") this._scheduleType="hotwater";
-        if (this._activePage==="schedules" && page==="heating") this._scheduleType="heating";
+        if (!this._weekSaving && this._activePage==="schedules" && page==="hotwater") this._scheduleType="hotwater";
+        if (!this._weekSaving && this._activePage==="schedules" && page==="heating") this._scheduleType="heating";
         this._forceRender=true; this._render(); this._forceRender=false;
       });
     });
@@ -929,47 +1172,7 @@ class VitodensCockpitPanel extends HTMLElement {
     this.shadowRoot.querySelectorAll("[data-curve-input]").forEach(input=>input.addEventListener("input",()=>this._previewCurve(input.dataset.curveInput,Number(input.value))));
     this.shadowRoot.querySelectorAll("[data-curve-step]").forEach(button=>button.addEventListener("click",()=>{const key=button.dataset.curveStep,c=this._curveSetting(key); const next=Math.min(c.max,Math.max(c.min,Math.round((c.value+Number(button.dataset.direction)*c.step)*10000)/10000));this._previewCurve(key,next);}));
     this.shadowRoot.querySelectorAll("[data-curve-save]").forEach(button=>button.addEventListener("click",()=>this._saveCurve(button.dataset.curveSave)));
-    this.shadowRoot.querySelectorAll("[data-schedule-type]").forEach(button => button.addEventListener("click", () => { this._scheduleType = button.dataset.scheduleType; this._render(); }));
-    this.shadowRoot.querySelectorAll("[data-schedule-input]").forEach(input => input.addEventListener("input", () => {
-      const id = input.dataset.scheduleInput;
-      this._scheduleDraft[id] = input.value.trim().replace(/\s+/g, " ");
-      delete this._scheduleStatus[id];
-      const row = input.closest(".schedule-row");
-      const save = row && row.querySelector("[data-schedule-save]");
-      if (save) save.disabled = !this._validSchedule(this._scheduleDraft[id]) || !!this._schedulePending[id];
-      const timeline=row?.querySelector(".timeline"); if(timeline){timeline.outerHTML=this._timeline(input.value).split('<div class="timeline-labels">')[0];}
-    }));
-    this.shadowRoot.querySelectorAll("[data-schedule-save]").forEach(button => button.addEventListener("click", async () => {
-      const id = button.dataset.scheduleSave;
-      const value = (this._scheduleDraft[id] || "").trim().replace(/\s+/g, " ");
-      if (!id || !id.startsWith("text.") || !this._hass.states[id] || ["unknown","unavailable"].includes(this._hass.states[id].state) || !this._validSchedule(value) || this._schedulePending[id]) return;
-      button.disabled = true;
-      const pending = {value};
-      this._schedulePending[id] = pending;
-      this._scheduleStatus[id] = "Schreibbefehl gesendet – warte auf Rücklesen …";
-      this._render();
-      try {
-        await this._hass.callService("text", "set_value", {entity_id:id, value});
-        const actual = this._hass.states[id] && this._hass.states[id].state;
-        if (actual != null && !["unknown","unavailable"].includes(actual) && this._canonicalSchedule(actual) === this._canonicalSchedule(value)) {
-          delete this._schedulePending[id];
-          delete this._scheduleDraft[id];
-          this._scheduleStatus[id] = "Gespeichert und zurückgelesen";
-        } else {
-          setTimeout(() => {
-            if (this._schedulePending[id] !== pending) return;
-            delete this._schedulePending[id];
-            this._scheduleStatus[id] = "Keine passende Rückmeldung erhalten – Entwurf bleibt erhalten";
-            this._render();
-          }, 15000);
-        }
-      } catch (error) {
-        delete this._schedulePending[id];
-        this._scheduleStatus[id] = "Fehler beim Senden – Entwurf bleibt erhalten";
-        console.error("Vitodens Cockpit: Zeitplan konnte nicht gespeichert werden", error);
-      }
-      this._render();
-    }));
+    if(page==="schedules")this._bindWeek();
     this.shadowRoot.querySelectorAll("[data-history-key]").forEach((item) => {
       const open = () => this._openHistory(item.dataset.historyKey, item.dataset.historyTitle, item.dataset.historyColor);
       item.addEventListener("click", open);
@@ -1022,6 +1225,7 @@ class VitodensCockpitPanel extends HTMLElement {
 if (!customElements.get("vitodens-cockpit-panel")) {
   customElements.define("vitodens-cockpit-panel", VitodensCockpitPanel);
 }
+
 
 
 
