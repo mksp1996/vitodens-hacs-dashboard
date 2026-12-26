@@ -17,7 +17,7 @@ class VitodensCockpitPanel extends HTMLElement {
     this._remember();
     Object.entries(this._schedulePending || {}).forEach(([id, pending]) => {
       const actual = hass.states[id] && hass.states[id].state;
-      if (actual && actual.trim().replace(/\s+/g, " ") === pending.value) {
+      if (actual != null && !["unknown","unavailable"].includes(actual) && this._canonicalSchedule(actual) === this._canonicalSchedule(pending.value)) {
         delete this._schedulePending[id];
         delete this._scheduleDraft[id];
         this._scheduleStatus[id] = "Gespeichert und zurückgelesen";
@@ -43,6 +43,30 @@ class VitodensCockpitPanel extends HTMLElement {
 
   _ids() {
     return {
+      connection:"binary_sensor.vitodens_optolink_verbindung",
+      temperatureMode:"sensor.aktueller_temperaturmodus",
+      heatingMode:"sensor.heizungsbetriebsart_status",
+      internalSpeed:"sensor.interne_pumpe_drehzahl",
+      volume:"sensor.volumenstrom_heizung",
+      reducedClimate:"climate.thermostat_reduzierte_raumtemperatur",
+      comfortClimate:"climate.komforttemperatur",
+      internalPump:"binary_sensor.interne_pumpe",
+      frost:"binary_sensor.frostschutz_heizkreis",
+      exhaust:"sensor.abgastemperatur",
+      lockout:"binary_sensor.feuerungsautomat_verriegelt",
+      controller:"sensor.viessmann_regelungskennung",
+      boilerClock:"sensor.heizungsinterne_uhrzeit",
+      lastError:"sensor.vitodens_letzter_fehler",
+      error1:"sensor.vitodens_fehlerhistorie_1",
+      error2:"sensor.vitodens_fehlerhistorie_2",
+      error3:"sensor.vitodens_fehlerhistorie_3",
+      error4:"sensor.vitodens_fehlerhistorie_4",
+      error5:"sensor.vitodens_fehlerhistorie_5",
+      error6:"sensor.vitodens_fehlerhistorie_6",
+      error7:"sensor.vitodens_fehlerhistorie_7",
+      error8:"sensor.vitodens_fehlerhistorie_8",
+      error9:"sensor.vitodens_fehlerhistorie_9",
+      error10:"sensor.vitodens_fehlerhistorie_10",
       status: "sensor.heizstatus",
       outside: "sensor.aussentemperatur",
       boiler: "sensor.kesseltemperatur",
@@ -86,7 +110,7 @@ class VitodensCockpitPanel extends HTMLElement {
     const day = ["Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag","Sonntag"][index];
     const expected = this._normalize(def.prefix + " " + day);
     const expectedId = expected.replace(/\s+/g, "_");
-    const entries = Object.entries(states);
+    const entries = Object.entries(states).filter(([id]) => id.startsWith("text."));
     // ESPHome's YAML labels are the source of truth. Match the complete label
     // at the end of the HA friendly name or entity_id, allowing device prefixes.
     const exact = entries.filter(([id, entity]) => {
@@ -117,15 +141,35 @@ class VitodensCockpitPanel extends HTMLElement {
     return this._scheduleDraft[id] !== undefined ? this._scheduleDraft[id] : value;
   }
 
+  _canonicalSchedule(value) {
+    return String(value ?? "").trim().split(/\s+/).filter(x=>x && x!=="-" && x!=="--").join(" ");
+  }
+
   _validSchedule(value) {
-    const slots = String(value || "").trim().split(/\s+/).filter(Boolean);
-    if (!slots.length) return false;
+    const slots = String(value ?? "").trim().split(/\s+/).filter(Boolean);
+    if (!slots.length || slots.length > 4) return false;
+    if (slots.length===1 && ["-","--"].includes(slots[0])) return true;
+    let last = -1;
     return slots.every(slot => {
       const m = slot.match(/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/);
       if (!m) return false;
-      const sh = Number(m[1]), sm = Number(m[2]), eh = Number(m[3]), em = Number(m[4]);
-      return sh < 24 && eh < 24 && sm < 60 && em < 60 && (sh * 60 + sm) < (eh * 60 + em);
+      const [sh,sm,eh,em] = m.slice(1).map(Number);
+      const start=sh*60+sm, end=eh*60+em;
+      if(sh>=24 || eh>=24 || sm>=60 || em>=60 || sm%10 || em%10 || start>=end || start<last) return false;
+      last=end;
+      return true;
     });
+  }
+
+  _timeline(value) {
+    const spans = this._canonicalSchedule(value).split(" ").map(slot=>{
+      const m=slot.match(/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/);
+      if(!m) return "";
+      const [sh,sm,eh,em]=m.slice(1).map(Number), start=sh*60+sm,end=eh*60+em;
+      if(start<0 || end>1440 || end<=start) return "";
+      return '<span style="left:'+start/14.4+'%;width:'+(end-start)/14.4+'%"></span>';
+    }).join("");
+    return '<div class="timeline" aria-hidden="true">'+spans+'</div><div class="timeline-labels"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>';
   }
 
   _scheduleCard() {
@@ -137,16 +181,41 @@ class VitodensCockpitPanel extends HTMLElement {
       const id = this._scheduleEntity(selected,index);
       const entity = id && this._hass.states[id];
       const raw = this._scheduleDraft[id] !== undefined ? this._scheduleDraft[id] : (entity && entity.state && !["unknown","unavailable"].includes(entity.state) ? entity.state : "");
-      const valid = !!id && this._validSchedule(raw);
+      const available = !!id && !["unknown","unavailable"].includes(entity.state);
+      const valid = available && this._validSchedule(raw) && this._scheduleDraft[id] !== undefined;
       const status = id && this._scheduleStatus[id] || "";
       const safe = String(raw).replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;");
-      return '<div class="schedule-row"><div class="schedule-day"><strong>' + day + '</strong><small>' + (id ? (entity.state || "Kein Wert") : "Entität nicht gefunden") + '</small></div><label class="schedule-text-field"><span>Zeitfenster (mehrere mit Leerzeichen trennen)</span><input type="text" data-schedule-input="' + (id || "") + '" value="' + safe + '" placeholder="06:30-13:30 21:00-23:30" autocomplete="off" ' + (id ? "" : "disabled") + '></label><button class="schedule-save" data-schedule-save="' + (id || "") + '" ' + (valid && !this._schedulePending[id] ? "" : "disabled") + '>Speichern</button><small class="schedule-status">' + status + '</small></div>';
+      return '<div class="schedule-row"><div class="schedule-day"><strong>' + day + '</strong><small>' + (id ? this._escape(entity.state || "Keine Zeitfenster") : "Entität nicht gefunden") + '</small></div><label class="schedule-text-field"><span>Zeitfenster (mehrere mit Leerzeichen trennen)</span><input type="text" data-schedule-input="' + (id || "") + '" value="' + safe + '" placeholder="06:30-13:30 21:00-23:30" autocomplete="off" ' + (available && !this._schedulePending[id] ? "" : "disabled") + '>' + this._timeline(raw) + '</label><button class="schedule-save" data-schedule-save="' + (id || "") + '" ' + (valid && !this._schedulePending[id] ? "" : "disabled") + '>Speichern</button><small class="schedule-status">' + status + '</small></div>';
     }).join("");
-    return '<section class="panel schedule-panel" id="schedules"><div class="schedule-heading"><div><div class="heading">WOCHENZEITPLÄNE</div><div class="schedule-description">Zeitfenster direkt in den ESPHome-Text-Entitäten bearbeiten</div></div></div><div class="schedule-tabs">' + tabs + '</div><div class="schedule-rows">' + rows + '</div><div class="schedule-note">Format: HH:MM-HH:MM. Mehrere Zeitfenster durch Leerzeichen trennen, z. B. 06:30-13:30 21:00-23:30. Speichern wird erst nach Rückmeldung der Entität bestätigt.</div></section>';
+    return '<section class="panel schedule-panel" id="schedules"><div class="schedule-heading"><div><h2>Wochenprogramm</h2><div class="schedule-description">Zeitfenster direkt in den ESPHome-Text-Entitäten bearbeiten</div></div></div><div class="schedule-tabs">' + tabs + '</div><div class="schedule-rows">' + rows + '</div><div class="schedule-note">Bis zu vier Zeitfenster pro Tag, in 10-Minuten-Schritten. Beispiel: 06:30-13:30 21:00-23:30. Ein einzelnes „-“ deaktiviert alle Zeitfenster. Bestätigung erfolgt erst nach Rückmeldung der Entität.</div></section>';
   }
 
   _entityDomains() {
     return {
+      connection:["binary_sensor"],
+      temperatureMode:["sensor"],
+      heatingMode:["sensor"],
+      internalSpeed:["sensor"],
+      volume:["sensor"],
+      reducedClimate:["climate"],
+      comfortClimate:["climate"],
+      internalPump:["binary_sensor"],
+      frost:["binary_sensor"],
+      exhaust:["sensor"],
+      lockout:["binary_sensor"],
+      controller:["sensor"],
+      boilerClock:["sensor"],
+      lastError:["sensor"],
+      error1:["sensor"],
+      error2:["sensor"],
+      error3:["sensor"],
+      error4:["sensor"],
+      error5:["sensor"],
+      error6:["sensor"],
+      error7:["sensor"],
+      error8:["sensor"],
+      error9:["sensor"],
+      error10:["sensor"],
       status:["sensor"], outside:["sensor"], boiler:["sensor"], power:["sensor"],
       room:["sensor"], roomClimate:["climate"], flow:["sensor"], dhw:["sensor"], dhwOutlet:["sensor"], dhwStatus:["sensor"],
       dhwClimate:["climate"], burner:["binary_sensor"], fault:["binary_sensor","sensor"],
@@ -158,6 +227,30 @@ class VitodensCockpitPanel extends HTMLElement {
 
   _entityAliases() {
     return {
+      connection:["Vitodens Optolink Verbindung"],
+      temperatureMode:["Aktueller Temperaturmodus"],
+      heatingMode:["Heizungsbetriebsart Status"],
+      internalSpeed:["Interne Pumpe Drehzahl"],
+      volume:["Volumenstrom Heizung"],
+      reducedClimate:["Thermostat reduzierte Raumtemperatur"],
+      comfortClimate:["Komforttemperatur"],
+      internalPump:["Interne Pumpe"],
+      frost:["Frostschutz Heizkreis"],
+      exhaust:["Abgastemperatur"],
+      lockout:["Feuerungsautomat verriegelt"],
+      controller:["Viessmann Regelungskennung"],
+      boilerClock:["Heizungsinterne Uhrzeit"],
+      lastError:["Vitodens Letzter Fehler"],
+      error1:["Vitodens Fehlerhistorie 1"],
+      error2:["Vitodens Fehlerhistorie 2"],
+      error3:["Vitodens Fehlerhistorie 3"],
+      error4:["Vitodens Fehlerhistorie 4"],
+      error5:["Vitodens Fehlerhistorie 5"],
+      error6:["Vitodens Fehlerhistorie 6"],
+      error7:["Vitodens Fehlerhistorie 7"],
+      error8:["Vitodens Fehlerhistorie 8"],
+      error9:["Vitodens Fehlerhistorie 9"],
+      error10:["Vitodens Fehlerhistorie 10"],
       status:["heizstatus","heating status","betriebsart heizung"],
       outside:["aussentemperatur","outdoor temperature","outside temperature","aussen temperatur"],
       boiler:["kesseltemperatur","boiler temperature","kessel temp"],
@@ -200,7 +293,7 @@ class VitodensCockpitPanel extends HTMLElement {
       const name = entity.attributes && entity.attributes.friendly_name || "";
       const haystack = this._normalize(entityId + " " + name);
       let score = 0;
-      aliases.forEach(alias => { if (alias && haystack.includes(alias)) score = Math.max(score, alias.length); });
+      aliases.forEach(alias => { if (alias && (" "+haystack+" ").includes(" "+alias+" ")) { const friendly=this._normalize(name); const normalizedId=this._normalize(entityId.split(".")[1]); const exact=friendly===alias || normalizedId===alias; const suffix=friendly.endsWith(" "+alias) || normalizedId.endsWith(" "+alias); score=Math.max(score,alias.length+(exact?10000:suffix?1000:0)); } });
       if (score) matches.push({entityId, score});
     });
     matches.sort((a,b) => b.score-a.score);
@@ -311,13 +404,13 @@ class VitodensCockpitPanel extends HTMLElement {
     const data = active.data || [];
     const values = data.map(point => point.value);
     const current = values.length ? values[values.length - 1] : Number(this._state(key, "NaN"));
-    const unit = this._unit(key, key === "power" ? "%" : "°C");
+    const unit = this._escape(this._unit(key, ({power:"%",pump:"%",internalSpeed:"%",starts:"",runtime:"h",volume:"l/h"})[key] ?? "°C"));
     const fmt = value => Number(value).toLocaleString("de-DE", {maximumFractionDigits:1});
     const min = values.length ? Math.min(...values) : current;
     const max = values.length ? Math.max(...values) : current;
     const span = (max - min) || Math.max(Math.abs(max) * 0.05, 1);
     const poly = data.map((point,index) => {
-      const x = data.length < 2 ? 50 : index / (data.length - 1) * 100;
+      const x = data.length < 2 ? 50 : (point.at-data[0].at)/Math.max(1,data[data.length-1].at-data[0].at)*100;
       const y = 90 - ((point.value - min) / span) * 75;
       return x + "," + y;
     }).join(" ");
@@ -330,9 +423,10 @@ class VitodensCockpitPanel extends HTMLElement {
         : data.length > 1
           ? '<svg viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="0" y1="90" x2="100" y2="90"/><polyline points="' + poly + '"/></svg>'
           : '<div class="history-empty">Zu wenige Messpunkte für ein Diagramm.</div>';
-    backdrop.innerHTML = '<section class="history-dialog" role="dialog" aria-modal="true"><header class="history-head"><div><div class="history-kicker">HOME ASSISTANT · RECORDER</div><h2>' + title + '</h2><div class="history-sub">' + (entity ? (entity.attributes.friendly_name || this._resolvedId(key)) : "Entität nicht verfügbar") + '</div></div><button class="history-close" aria-label="Schließen">×</button></header><div class="history-range"><button data-range="24h" class="' + (range === "24h" ? "selected" : "") + '">24 Stunden</button><button data-range="7d" class="' + (range === "7d" ? "selected" : "") + '">7 Tage</button><button data-range="30d" class="' + (range === "30d" ? "selected" : "") + '">30 Tage</button></div><div class="history-current"><strong>' + (Number.isFinite(current) ? fmt(current) : "—") + ' <small>' + unit + '</small></strong><span>' + (active.loading ? "Verlauf wird geladen …" : data.length + " gespeicherte Messpunkte") + '</span></div><div class="history-chart" style="--history-accent:' + color + '">' + chart + '</div><div class="history-stats"><div><span>MINIMUM</span><strong>' + (values.length ? fmt(min) + " " + unit : "—") + '</strong></div><div><span>MAXIMUM</span><strong>' + (values.length ? fmt(max) + " " + unit : "—") + '</strong></div><div><span>MESSPUNKTE</span><strong>' + data.length + '</strong></div></div><footer class="history-foot">Historische Messwerte aus Home Assistant Recorder · Zeiträume werden direkt aus der Sensorhistorie geladen</footer></section>';
+    backdrop.innerHTML = '<section class="history-dialog" role="dialog" aria-modal="true"><header class="history-head"><div><div class="history-kicker">HOME ASSISTANT · RECORDER</div><h2>' + title + '</h2><div class="history-sub">' + (entity ? this._escape(entity.attributes.friendly_name || this._resolvedId(key)) : "Entität nicht verfügbar") + '</div></div><button class="history-close" aria-label="Schließen">×</button></header><div class="history-range"><button data-range="24h" class="' + (range === "24h" ? "selected" : "") + '">24 Stunden</button><button data-range="7d" class="' + (range === "7d" ? "selected" : "") + '">7 Tage</button><button data-range="30d" class="' + (range === "30d" ? "selected" : "") + '">30 Tage</button></div><div class="history-current"><strong>' + (Number.isFinite(current) ? fmt(current) : "—") + ' <small>' + unit + '</small></strong><span>' + (active.loading ? "Verlauf wird geladen …" : data.length + " gespeicherte Messpunkte") + '</span></div><div class="history-chart" style="--history-accent:' + color + '">' + chart + '</div><div class="history-stats"><div><span>MINIMUM</span><strong>' + (values.length ? fmt(min) + " " + unit : "—") + '</strong></div><div><span>MAXIMUM</span><strong>' + (values.length ? fmt(max) + " " + unit : "—") + '</strong></div><div><span>MESSPUNKTE</span><strong>' + data.length + '</strong></div></div><footer class="history-foot">Historische Messwerte aus Home Assistant Recorder · Zeiträume werden direkt aus der Sensorhistorie geladen</footer></section>';
     const close = () => {
       this._activeHistory = null;
+      if(this._historyKeyHandler) document.removeEventListener("keydown",this._historyKeyHandler);
       backdrop.remove();
     };
     backdrop.addEventListener("click", event => { if (event.target === backdrop) close(); });
@@ -340,10 +434,9 @@ class VitodensCockpitPanel extends HTMLElement {
     backdrop.querySelectorAll("[data-range]").forEach(button => {
       button.addEventListener("click", () => {
         if (button.dataset.range === active.range) return;
-        active.range = button.dataset.range;
-        active.data = [];
-        active.loading = true;
-        this._loadHistory(active);
+        const next={...active,range:button.dataset.range,data:[],loading:true};
+        this._activeHistory=next;
+        this._loadHistory(next);
       });
     });
     const onKey = event => {
@@ -352,13 +445,15 @@ class VitodensCockpitPanel extends HTMLElement {
         document.removeEventListener("keydown", onKey);
       }
     };
+    if(this._historyKeyHandler) document.removeEventListener("keydown", this._historyKeyHandler);
+    this._historyKeyHandler=onKey;
     document.addEventListener("keydown", onKey);
     this.shadowRoot.querySelectorAll(".history-backdrop").forEach(node => node.remove());
     this.shadowRoot.appendChild(backdrop);
     backdrop.querySelector(".history-close").focus();
   }
   _spark(key, color) {
-    const values = this._history[key] || [];
+    const values = (this._history[key] || []).map(p=>p.value);
     if (values.length < 2) return '<div class="spark"></div>';
     const low = Math.min.apply(null, values);
     const high = Math.max.apply(null, values);
@@ -389,6 +484,7 @@ class VitodensCockpitPanel extends HTMLElement {
     const entity = this._entity(key);
     if (!entity) return '<div class="control"><span>' + icon + ' ' + title + '</span><em>Entität nicht gefunden</em></div>';
     const active = entity.state === "on";
+    if (!["on","off"].includes(entity.state)) return '<div class="control"><span>'+title+'</span><em>Nicht verfügbar</em></div>';
     return '<div class="control"><span>' + icon + ' ' + title + '</span><button data-entity="' + this._resolvedId(key) + '" class="' + (active ? "active" : "") + '">' + (active ? "Ein" : "Aus") + '</button></div>';
   }
 
@@ -403,197 +499,109 @@ class VitodensCockpitPanel extends HTMLElement {
     const entity = this._entity(key);
     if (!entity) return '<div class="control"><span>' + title + '</span><em>Entität nicht gefunden</em></div>';
     const current = entity.attributes.temperature;
+    if (["unknown","unavailable"].includes(entity.state) || current == null) return '<div class="control"><span>'+title+'</span><em>Nicht verfügbar</em></div>';
     return '<div class="climate"><div><label>' + title + '</label><strong>' + (current == null ? "—" : current) + ' °C</strong></div>' +
-      '<div class="climate-buttons"><button data-climate="' + this._resolvedId(key) + '" data-step="-1">−</button><button data-climate="' + this._resolvedId(key) + '" data-step="1">+</button></div></div>';
+      '<div class="climate-buttons"><button data-climate="' + this._resolvedId(key) + '" data-step="-1" aria-label="Solltemperatur senken">−</button><button data-climate="' + this._resolvedId(key) + '" data-step="1" aria-label="Solltemperatur erhöhen">+</button></div></div>';
   }
+
+  _icon(name) {
+    return '<ha-icon icon="mdi:' + name + '" aria-hidden="true"></ha-icon>';
+  }
+
+  _metric(title, key, icon, color, unit, digits = 1) {
+    return '<button class="metric" data-history-key="'+key+'" data-history-title="'+title+'" data-history-color="'+color+'" style="--accent:'+color+'"><span class="metric-top"><span class="metric-icon">'+this._icon(icon)+'</span><span class="chart-icon">'+this._icon("chart-line")+'</span></span><span class="metric-label">'+title+'</span><span class="metric-value">'+this._number(key,digits)+' <small>'+this._escape(this._unit(key,unit))+'</small></span>'+this._spark(key,color)+'</button>';
+  }
+
+  _escape(value) {
+    return String(value ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+  }
+
+  _card(title, body, extra = "") {
+    return '<section class="panel '+extra+'"><h2>'+title+'</h2>'+body+'</section>';
+  }
+
+  _link(page, title) {
+    return '<button class="text-link" data-page="'+page+'">'+title+' '+this._icon("arrow-right")+'</button>';
+  }
+
+  _statusRow(label,key, fault = false) {
+    const s = this._state(key,"");
+    const known = s === "on" || s === "off";
+    return '<div class="control"><span>'+label+'</span><span class="pill '+(!known?"neutral":s==="on"?(fault?"bad":"good"):(fault?"good":"neutral"))+'"><i></i>'+(!known?"Nicht verfügbar":fault?(s==="on"?"Störung":"Keine Störung"):(s==="on"?"Aktiv":"Inaktiv"))+'</span></div>';
+  }
+
+  _reading(label,key) {
+    return '<div class="control"><span>'+label+'</span><strong>'+this._escape(this._state(key))+'</strong></div>';
+  }
+
+  _styles() { return `
+    :host{display:block;font-family:Inter,Roboto,"Segoe UI",sans-serif;font-size:14px;min-width:0}
+    *{box-sizing:border-box}
+    .page,.history-backdrop{--bg:#f4f6f8;--surface:#fff;--soft:#f4f7f8;--ink:#172a38;--muted:#607482;--line:#e1e8ec;--brand:#087f72;--good:#11785d;--goodbg:#e6f5ee;--bad:#aa3d37;--badbg:#fff0ed;--shadow:0 3px 16px #163c4e07;color:var(--ink);background:var(--bg)}
+    .dark{--bg:#101a21;--surface:#18252e;--soft:#21323d;--ink:#edf5f6;--muted:#a3b8c2;--line:#2c414e;--brand:#66ddc2;--good:#92dfba;--goodbg:#163c34;--bad:#ffaaa0;--badbg:#482a2c;--shadow:0 3px 16px #0001;color-scheme:dark}
+    .page{min-height:100vh;padding:24px clamp(14px,3vw,42px);overflow:hidden}
+    .shell{max-width:1280px;margin:auto;min-width:0}
+    .topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:24px;min-width:0}
+    .brand{display:flex;align-items:center;gap:11px;min-width:0}.brand strong{display:block;font-size:27px;font-weight:800;letter-spacing:-1.6px;line-height:1}.brand small{font-size:9px;letter-spacing:2.5px;font-weight:750;color:var(--muted)}.brand-accent{color:var(--brand)}
+    .logo{width:44px;height:44px;display:grid;place-items:center;background:#087f72;color:#fff;border-radius:15px;flex:none}.logo ha-icon{--mdc-icon-size:26px}
+    button{font:inherit;color:var(--ink);cursor:pointer;border:1px solid var(--line);border-radius:11px;background:var(--surface);padding:10px 14px;min-height:40px;font-weight:600;transition:background .15s,box-shadow .15s}
+    button:hover{background:var(--soft)}button:focus-visible,input:focus-visible{outline:2px solid var(--brand);outline-offset:3px}button:disabled{opacity:.55;cursor:not-allowed}
+    ha-icon{--mdc-icon-size:20px;vertical-align:middle;flex:none}
+    .menu-toggle{display:grid;place-items:center;padding:0;width:42px;height:42px;flex:none}.menu-toggle ha-icon{--mdc-icon-size:24px}
+    .connection,.pill{display:inline-flex;align-items:center;gap:7px;border-radius:40px;padding:7px 11px;font-size:12px;font-weight:650;background:var(--goodbg);color:var(--good);white-space:nowrap}
+    i{display:inline-block;width:7px;height:7px;background:currentColor;border-radius:50%;flex:none}.bad{background:var(--badbg);color:var(--bad)}.neutral{background:var(--soft);color:var(--muted)}
+    .nav{display:flex;flex-flow:row nowrap;gap:5px;max-width:100%;overflow-x:auto;scrollbar-width:thin;padding:5px;background:var(--surface);border:1px solid var(--line);border-radius:16px;margin-bottom:27px}
+    .nav button{display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;flex:1 0 auto;background:transparent;color:var(--muted);border:0;border-radius:11px;padding:11px 16px}
+    .nav button.active{background:var(--goodbg);color:var(--brand);font-weight:750}.nav button:hover{background:var(--soft)}
+    .titlebar{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:17px}.titlebar h1{font-size:clamp(25px,3vw,34px);letter-spacing:-1.1px;margin:0;font-weight:750}.titlebar>span{font-size:12px;color:var(--muted);text-align:right}
+    .hero{border-radius:23px;background:linear-gradient(112deg,#123c40,#14695e);color:#eafaf4;padding:clamp(21px,3vw,34px);display:grid;grid-template-columns:1.55fr 1fr;gap:24px;align-items:center;margin-bottom:18px;box-shadow:0 8px 26px #12594d22}
+    .hero-kicker{display:flex;gap:7px;align-items:center;color:#b9dfd4;font-size:13px;font-weight:600}.hero h2{font-size:clamp(25px,3vw,39px);line-height:1.12;letter-spacing:-1px;margin:13px 0 6px;overflow-wrap:anywhere}.hero p{margin:0 0 15px;color:#c1e6db}.hero-chip{display:inline-flex;align-items:center;gap:7px;background:#ffffff20;border:1px solid #ffffff25;border-radius:30px;font-size:12px;padding:7px 10px}.hero-chip.fault{background:#a53f36;color:#fff4f1}.hero-reading{border-left:1px solid #ffffff33;padding-left:28px;min-width:0}.hero-reading>span{color:#c1e6db;font-size:13px}.hero-reading strong{display:block;font-size:clamp(38px,5vw,62px);font-weight:650;letter-spacing:-2px;white-space:nowrap;margin:5px 0}.hero-reading small{font-size:19px;letter-spacing:0;font-weight:450}.hero-meter{height:6px;border-radius:20px;background:#ffffff25;max-width:220px;overflow:hidden}.hero-meter span{display:block;height:100%;background:#a1e6c6;border-radius:20px}
+    .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px;margin-bottom:18px}.metric{display:flex;flex-direction:column;align-items:stretch;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:19px;min-width:0;padding:16px;box-shadow:var(--shadow);overflow:hidden;min-height:144px}.metric:hover{box-shadow:0 5px 20px #163c4e18}.metric-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:11px}.metric-icon{display:grid;place-items:center;width:39px;height:39px;border-radius:13px;background:color-mix(in srgb,var(--accent) 15%,var(--surface));color:var(--accent)}.chart-icon{color:var(--muted)}.chart-icon ha-icon{--mdc-icon-size:17px}.metric-label{color:var(--muted);font-size:12px;font-weight:600;overflow-wrap:anywhere}.metric-value{font-size:clamp(24px,3vw,35px);font-weight:700;letter-spacing:-1.1px;line-height:1.4;white-space:nowrap}.metric-value small{font-size:12px;letter-spacing:0;color:var(--muted);font-weight:500}.spark{height:23px;width:100%;display:block;margin-top:3px}.spark:empty{display:none}
+    .split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px;margin-bottom:15px}.panel{padding:21px;border-radius:20px;border:1px solid var(--line);background:var(--surface);min-width:0;box-shadow:var(--shadow)}.panel h2{font-size:17px;font-weight:750;letter-spacing:-.3px;margin:0 0 15px}.panel .metrics{grid-template-columns:repeat(2,minmax(0,1fr));margin:0}.panel .metric{box-shadow:none;background:var(--soft);min-height:120px;padding:12px}.panel .metric-value{font-size:26px}.control,.climate{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:49px;padding:10px 0;border-bottom:1px solid var(--line)}.control:last-child,.climate:last-child{border-bottom:0}.control strong{text-align:right;font-size:13px;overflow-wrap:anywhere;min-width:0}.control>span:first-child{color:var(--muted);min-width:0}.climate label{display:block;color:var(--muted);font-size:12px;margin-bottom:3px}.climate strong{font-size:24px;letter-spacing:-.6px}.climate-buttons{display:flex;gap:7px}.climate-buttons button{width:45px;height:45px;font-size:22px;padding:0;background:var(--soft)}.control button.active{background:var(--goodbg);color:var(--good)}.text-link{display:flex;align-items:center;gap:5px;border:0;background:transparent;color:var(--brand);padding:10px 0 0;min-height:38px;font-size:13px}.text-link ha-icon{--mdc-icon-size:16px}em{font-size:11px;font-style:normal;color:var(--muted)}
+    .schedule-panel{margin-bottom:18px}.schedule-description,.schedule-note,.schedule-day small,.schedule-status{font-size:12px;color:var(--muted)}.schedule-tabs{display:flex;gap:7px;flex-wrap:wrap;margin:15px 0 20px}.schedule-tab.selected{background:var(--goodbg);color:var(--brand);border-color:var(--brand)}.schedule-row{display:grid;grid-template-columns:112px minmax(0,1fr) auto;gap:8px 12px;align-items:center;padding:15px 0;border-top:1px solid var(--line)}.schedule-day strong,.schedule-day small{display:block;overflow-wrap:anywhere}.schedule-day small{margin-top:5px}.schedule-text-field{min-width:0}.schedule-text-field span{display:block;font-size:11px;color:var(--muted);margin-bottom:4px}.schedule-text-field input{width:100%;min-width:0;border:1px solid var(--line);border-radius:9px;background:var(--soft);color:var(--ink);font:inherit;padding:12px}.schedule-save{background:var(--brand);color:var(--surface);border:0;align-self:end}.schedule-status{grid-column:2/-1;min-height:14px}.schedule-note{line-height:1.55;margin-top:14px}.timeline{height:13px;position:relative;background:var(--soft);border:1px solid var(--line);border-radius:5px;overflow:hidden;margin-top:7px}.timeline span{position:absolute;height:100%;background:var(--brand);border-radius:2px}.timeline-labels{display:flex;justify-content:space-between;color:var(--muted);font-size:9px;margin-top:3px}
+    .notice{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;margin-bottom:12px;border-radius:12px;background:var(--badbg);color:var(--bad)}
+    footer{text-align:right;color:var(--muted);font-size:11px;margin:19px 0 0}
+    .history-backdrop{position:fixed;inset:0;z-index:9999;background:#071e2a99;display:grid;place-items:center;padding:16px;backdrop-filter:blur(4px)}.history-dialog{width:min(760px,100%);max-height:90vh;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:22px;padding:24px;box-shadow:0 24px 80px #0004}.history-head{display:flex;justify-content:space-between;gap:12px}.history-head h2{margin:6px 0;font-size:24px}.history-kicker,.history-sub,.history-foot{font-size:12px;color:var(--muted)}.history-close{font-size:23px;align-self:start}.history-range{display:flex;gap:7px;flex-wrap:wrap;margin-top:18px}.history-range button.selected{background:var(--goodbg);color:var(--brand)}.history-current{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:16px 0}.history-current strong{font-size:32px}.history-current small,.history-current span{font-size:13px;color:var(--muted)}.history-chart{height:245px;background:var(--soft);border-radius:15px;padding:14px}.history-chart svg{width:100%;height:100%;overflow:visible}.history-chart line{stroke:var(--line);stroke-width:1}.history-chart polyline{fill:none;stroke:var(--history-accent);stroke-width:2;vector-effect:non-scaling-stroke;stroke-linecap:round;stroke-linejoin:round}.history-empty{display:grid;place-items:center;height:100%;text-align:center;color:var(--muted)}.history-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0}.history-stats div{padding:12px;background:var(--soft);border-radius:10px}.history-stats span{display:block;color:var(--muted);font-size:10px;margin-bottom:4px}
+    @media(max-width:1100px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    @media(max-width:700px){.page{padding:15px 12px}.topbar{margin-bottom:14px}.nav{margin-bottom:20px}.nav button{flex:0 0 auto;padding:10px 12px}.split{grid-template-columns:1fr;gap:12px}.hero{grid-template-columns:1fr;gap:15px}.hero-reading{border-left:0;border-top:1px solid #ffffff33;padding:13px 0 0}.metrics{gap:9px}.metric{padding:12px;min-height:126px}.panel{padding:16px}.schedule-row{grid-template-columns:minmax(0,1fr) auto}.schedule-day{grid-column:1/-1}.schedule-status{grid-column:1/-1}.history-dialog{padding:15px}.history-chart{height:190px}}
+    @media(max-width:390px){.brand strong{font-size:23px}.logo{display:none}.connection{font-size:10px;padding:6px 8px}.metric-value{font-size:23px}.titlebar>span{font-size:10px}}
+    .narrow .nav button{flex:0 0 auto}
+  `; }
 
   _render() {
     if (!this.shadowRoot || !this._hass) return;
-    const fault = this._on("fault");
-    const burner = this._on("burner");
-    const status = this._state("status", "Heizstatus nicht verfügbar");
-    const content = `
-      <style>
-        :host{display:block;color:#202936;font-family:Roboto,"Segoe UI",Arial,sans-serif}
-        *{box-sizing:border-box}
-        .page{background:#f3f5f8;min-height:100vh;padding:22px;max-width:1800px;margin:0 auto;color:#202936;transition:background .2s,color .2s}
-        .page.dark{background:#10151e;color:#e6edf5;color-scheme:dark}
-        .page.dark .sub,.page.dark .muted,.page.dark .value small,.page.dark .mini small{color:#9aa9bb}
-        .page.dark .nav{color:#aab7c7}
-        .page.dark .nav button{background:#25364a;color:#e7edf5}.page.dark .nav button:hover,.page.dark .nav button.active{color:#75bfff;background:#173c34;border-color:#42a5f5}
-        .page.dark .tile{background:linear-gradient(145deg,#202c3b,#192331 78%);border-color:#344255;box-shadow:0 3px 10px #0005}
-        .page.dark .tile-head{color:#b8c5d5}
-        .page.dark .tile-head b{background:#29394b}
-        .page.dark .panel{background:#1a2431;border-color:#344255;box-shadow:0 3px 10px #0003}
-        .page.dark .heading{color:#b6c4d5}
-        .page.dark .mini{background:#202c3b;border-color:#344255}
-        .page.dark .mini label,.page.dark .climate label{color:#9aabc0}
-        .page.dark .rule{background:#344255}
-        .page.dark .spark{border-color:#3a4b60}
-        .page.dark button{background:#263548;border-color:#40536a;color:#dce7f3}
-        .page.dark button.active{background:#183c32;border-color:#28634e;color:#8ce0b4}
-        .page.dark .pill{background:#183c32;color:#8ce0b4}
-        .page.dark .pill.bad{background:#492b30;color:#ffaaa5}
-        .page.dark .dot{background:#43bd7b;box-shadow:0 0 0 4px #244536}
-        .page.dark .dot.bad{background:#f07167;box-shadow:0 0 0 4px #4a2d32}
-        .page.dark .connection{background:#183c32;color:#8ce0b4}
-        .page.dark em{color:#e7b66e}
-        .page.dark .footer{color:#8292a7}
-        .history-backdrop{position:fixed;inset:0;z-index:9999;background:#10172299;display:grid;place-items:center;padding:20px;backdrop-filter:blur(5px);color:#202936}
-        .history-dialog{width:min(760px,100%);background:#fff;border:1px solid #dfe5ec;border-radius:22px;padding:24px;box-shadow:0 24px 80px #0004}
-        .history-backdrop.dark{color:#e6edf5}.history-backdrop.dark .history-dialog{background:#1a2431;border-color:#344255}
-        .history-head{display:flex;justify-content:space-between;align-items:flex-start;gap:15px}
-        .history-kicker{font-size:10px;font-weight:700;letter-spacing:1px;color:#168f8b}
-        .history-head h2{margin:5px 0;font-size:23px}.history-sub,.history-foot{font-size:12px;color:#77879a}
-        .history-close{font-size:25px;line-height:1;padding:5px 11px}
-        .history-range{display:flex;gap:8px;margin-top:18px}.history-range button{font-size:12px;padding:7px 12px}.history-range button.selected{background:#dceef4;border-color:#168f8b;color:#126e70}
-        .history-backdrop.dark .history-range button.selected{background:#183c45;border-color:#168f8b;color:#9be2e2}
-        .history-current{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:18px 0 12px}
-        .history-current strong{font-size:34px;font-weight:450}.history-current small{font-size:15px;color:#77879a}
-        .history-current span{font-size:12px;color:#77879a}
-        .history-chart{height:240px;border:1px solid #e4eaf0;border-radius:15px;padding:14px;background:linear-gradient(180deg,#168f8b0b,transparent)}
-        .history-chart svg{width:100%;height:100%;overflow:visible}.history-chart line{stroke:#d9e2eb;stroke-width:.7;stroke-dasharray:2 2}
-        .history-chart polyline{fill:none;stroke:var(--history-accent,#168f8b);stroke-width:1.8;vector-effect:non-scaling-stroke;stroke-linecap:round;stroke-linejoin:round}
-        .history-empty{height:100%;display:grid;place-items:center;text-align:center;color:#77879a;font-size:13px}
-        .history-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
-        .history-stats div{padding:13px;border-radius:12px;background:#f4f7fa}
-        .history-stats span{display:block;font-size:9px;letter-spacing:.7px;color:#77879a;margin-bottom:5px}
-        .history-stats strong{font-size:16px}.history-foot{margin-top:16px}
-        .history-backdrop.dark .history-sub,.history-backdrop.dark .history-foot,.history-backdrop.dark .history-current span,.history-backdrop.dark .history-current small{color:#9aa9bb}
-        .history-backdrop.dark .history-chart{border-color:#344255;background:#202c3b}
-        .history-backdrop.dark .history-chart line{stroke:#40536a}
-        .history-backdrop.dark .history-stats div{background:#202c3b}
-        @media(max-width:520px){.history-dialog{padding:17px}.history-chart{height:190px}.history-current{align-items:flex-start;flex-direction:column}.history-stats{gap:6px}.history-stats div{padding:9px}}
+    const page = this._activePage || "overview";
+    const tabs = {overview:["Übersicht","view-dashboard-outline"],heating:["Heizung","radiator"],hotwater:["Warmwasser","water-outline"],diagnostics:["Diagnose","pulse"],schedules:["Zeitpläne","calendar-clock"]};
+    const m = (title,key,icon,color,unit,digits) => this._metric(title,key,icon,color,unit,digits);
+    const metrics = (...items) => '<div class="metrics">'+items.join("")+'</div>';
+    const outside = () => m("Außentemperatur","outside","weather-partly-cloudy","#478ed9","°C");
+    const boiler = () => m("Kesseltemperatur","boiler","fire","#e87945","°C");
+    const flow = () => m("Vorlauftemperatur","flow","thermometer-lines","#e87945","°C");
+    const power = () => m("Brennerleistung","power","gauge","#d99b37","%",0);
+    const room = () => m("Raumtemperatur","room","home-thermometer-outline","#299c88","°C");
+    const water = () => m("Speichertemperatur","dhw","water-thermometer-outline","#478ed9","°C");
+    const pump = () => m("Pumpendrehzahl","pump","pump","#299c88","%",0);
+    const fault = this._state("fault","");
+    const connected = this._state("connection","");
+    const burner = this._state("burner","");
+    const status = this._escape(this._state("status","Heizstatus nicht verfügbar"));
+    const connectionLabel = connected==="on"?"Optolink verbunden":connected==="off"?"Optolink getrennt":"Home Assistant";
+    const hero = '<section class="hero"><div><div class="hero-kicker">'+this._icon("home-thermometer-outline")+' Heizungsanlage</div><h2>'+status+'</h2><p>'+ (burner==="on"?"Brenner läuft":burner==="off"?"Brenner in Bereitschaft":"Brennerstatus nicht verfügbar")+'</p><span class="hero-chip '+(fault==="on"?"fault":"")+'"><i></i>'+ (fault==="on"?"Störung erkannt":fault==="off"?"Keine Störung":"Störungsstatus unbekannt")+'</span></div><div class="hero-reading"><span>Kesseltemperatur</span><strong>'+this._number("boiler")+'<small> °C</small></strong><div class="hero-meter"><span style="width:'+Math.max(0,Math.min(100,Number(this._state("boiler","0"))||0))+'%"></span></div></div></section>';
+    const controls = this._card("Temperaturregelung",this._climate("roomClimate","Raum-Solltemperatur")+this._climate("dhwClimate","Warmwasser-Solltemperatur"));
+    const mode = this._card("Betriebsmodus",this._switch("eco","Sparbetrieb","☾")+this._switch("party","Partybetrieb","✦")+this._reading("Temperaturmodus","temperatureMode"));
+    let body;
+    if(page==="overview") body = hero+metrics(outside(),flow(),room(),water())+'<div class="split">'+controls+this._card("Anlagenstatus",this._statusRow("Brenner","burner")+this._statusRow("Speicherladepumpe","dhwPump")+this._statusRow("Zirkulationspumpe","circulation")+this._link("diagnostics","Zur Diagnose"))+'</div><div class="split">'+mode+this._card("Leistung & Betrieb",metrics(power(),pump())+this._link("heating","Heizungsdetails"))+'</div>';
+    if(page==="heating") body = metrics(outside(),boiler(),flow(),room(),power(),pump(),m("Interne Pumpe","internalSpeed","pump","#299c88","%",0),m("Volumenstrom","volume","waves","#478ed9","l/h",0))+'<div class="split">'+this._card("Raumtemperatur",this._climate("roomClimate","Raum-Solltemperatur")+this._climate("reducedClimate","Reduzierte Temperatur")+this._climate("comfortClimate","Komforttemperatur"))+mode+'</div><div class="split">'+this._card("Heizkurve",this._reading("Neigung","slope")+this._reading("Niveau","level")+this._reading("Heizungsbetriebsart","heatingMode"))+this._card("Heizkreis",this._statusRow("Interne Pumpe","internalPump")+this._statusRow("Frostschutz","frost")+this._link("schedules","Heizzeiten bearbeiten"))+'</div>';
+    if(page==="hotwater") body = metrics(water(),m("Warmwasser-Austritt","dhwOutlet","water-percent","#478ed9","°C"))+'<div class="split">'+this._card("Warmwasserregelung",this._climate("dhwClimate","Warmwasser-Solltemperatur")+this._reading("Warmwasserbereitung","dhwStatus")+this._link("schedules","Warmwasserzeiten bearbeiten"))+this._card("Pumpen & Zirkulation",this._statusRow("Speicherladepumpe","dhwPump")+this._statusRow("Zirkulationspumpe","circulation"))+'</div>';
+    if(page==="diagnostics") body = metrics(m("Brennerstarts","starts","counter","#d99b37","",0),m("Betriebsstunden","runtime","clock-outline","#299c88","h",1),m("Abgastemperatur","exhaust","thermometer","#e87945","°C"),power())+'<div class="split">'+this._card("Systemstatus",this._statusRow("Heizungsstörung","fault",true)+this._statusRow("Feuerungsautomat verriegelt","lockout",true)+this._statusRow("Optolink-Verbindung","connection")+this._reading("Regelungskennung","controller")+this._reading("Heizungsinterne Uhrzeit","boilerClock"))+this._card("Fehlerhistorie",this._reading("Letzter Fehler","lastError")+Array.from({length:10},(_,i)=>this._reading("Eintrag "+(i+1),"error"+(i+1))).join(""))+'</div>';
+    if(page==="schedules") body = this._scheduleCard();
+    const previous = this.shadowRoot.activeElement;
+    if (previous && previous.matches && previous.matches("[data-schedule-input]") && !this._forceRender) return;
+    const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
+    this.shadowRoot.innerHTML = '<style>'+this._styles()+'</style><main class="page '+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"")+'"><div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.0.0</footer></div></main>';
 
-        header{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:14px;padding:0 2px 20px}
-        header .nav{display:flex!important;flex-direction:row!important;flex-wrap:nowrap!important;align-items:center;justify-content:center;gap:10px;width:auto;min-width:0;max-width:100%;overflow-x:auto;white-space:nowrap}
-        header .nav button{display:inline-flex!important;flex:0 0 auto!important;width:auto!important;min-width:max-content;white-space:nowrap;align-items:center;justify-content:center}
-        header .brand,header .connection{min-width:max-content}
-        .brand{display:flex;align-items:center;gap:13px;font-size:21px;font-weight:650;letter-spacing:-.3px}
-        .menu-toggle{display:none;align-items:center;justify-content:center;flex:0 0 42px;width:42px;height:42px;padding:0;border:1px solid #40536a;border-radius:10px;background:#25364a;color:#e7edf5;font-size:23px;line-height:1;cursor:pointer}
-        .page.dark .menu-toggle{background:#25364a;color:#e7edf5;border-color:#40536a}
-        .logo{width:45px;height:45px;border-radius:14px;background:#168f8b;color:#fff;display:grid;place-items:center;font-size:24px}
-        .sub{font-size:12px;color:#778294;font-weight:400;margin-top:3px}
-        .nav{display:flex;gap:10px;color:#687386;font-size:14px;font-weight:600;flex-wrap:nowrap;overflow-x:auto;max-width:100%;scrollbar-width:thin}
-        .nav button{border:0;background:#25364a;border-radius:0;padding:12px 16px;color:#e7edf5;font:inherit;white-space:nowrap;flex:0 0 auto}
-        .nav button:hover,.nav button.active{color:#75bfff;background:#173c34;border-bottom:2px solid #42a5f5}
-        .page-overview .tiles,.page-overview .body,.page-overview .schedule-panel{display:block}
-        .page-heating .tiles,.page-heating #diagnostics,.page-heating .schedule-panel,.page-hotwater .tiles,.page-hotwater #diagnostics,.page-hotwater .schedule-panel,.page-diagnostics .tiles,.page-diagnostics #heating,.page-diagnostics .schedule-panel,.page-schedules .tiles,.page-schedules .body{display:none}
-        .page-heating .body,.page-hotwater .body{display:block;margin-top:18px}
-        .page-heating #heating,.page-hotwater #heating,.page-diagnostics #diagnostics{display:block}
-        .page-hotwater #heating{display:none}.page-hotwater #hotwater-details{display:block}.page-hotwater #hotwater-details .tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
-        .page-hotwater #heating #hotwater{margin-top:0}.page-hotwater #room-control{display:none}.page-heating #water-control{display:none}.page-overview #hotwater-details,.page-heating #hotwater-details,.page-diagnostics #hotwater-details,.page-schedules #hotwater-details{display:none}
-        .page-schedules .schedule-panel{display:block;margin-top:18px}
-        .page-title{font-size:22px;font-weight:650;margin:4px 0 16px;letter-spacing:-.3px}
-        .interactive{cursor:pointer;transition:transform .15s,box-shadow .15s}
-        .interactive:hover{transform:translateY(-2px);box-shadow:0 5px 14px #1d2b3a18}
-        .interactive:focus-visible,.nav button:focus-visible{outline:2px solid #1675ad;outline-offset:3px}
-        .connection{font-size:12px;color:#247746;background:#e8f4ec;padding:8px 12px;border-radius:18px;white-space:nowrap}
-        .tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
-        .tile{background:linear-gradient(145deg,var(--tint),#fff 75%);border:1px solid #dfe5ec;border-radius:20px;padding:17px 19px;box-shadow:0 2px 5px #1d2b3a12;min-width:0}
-        .tile-head{display:flex;justify-content:space-between;align-items:center;color:#5d6878;font-size:12px;font-weight:650;letter-spacing:.7px}
-        .tile-head b{width:32px;height:32px;border-radius:11px;background:var(--tint);color:var(--accent);display:grid;place-items:center;font-size:18px}
-        .value{font-size:32px;line-height:1.35;font-weight:350;white-space:nowrap}
-        .value small{font-size:14px;color:#687386;margin-left:5px}
-        .spark{width:100%;height:36px;margin-top:8px;display:block;border-bottom:2px solid #d7e0e8}
-        .body{display:grid;grid-template-columns:minmax(0,2fr) minmax(290px,1fr);gap:14px;margin-top:16px}
-        .panel{background:#fff;border:1px solid #dfe5ec;border-radius:20px;padding:19px;box-shadow:0 2px 5px #1d2b3a0c;min-width:0}
-        .heading{font-size:12px;color:#586579;font-weight:700;letter-spacing:.8px;margin-bottom:16px}
-        .status{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:2px 0 18px}
-        .status-left{display:flex;align-items:center;gap:12px}
-        .dot{width:11px;height:11px;border-radius:50%;background:#21834a;box-shadow:0 0 0 4px #e8f4ec}
-        .dot.bad{background:#c64b42;box-shadow:0 0 0 4px #fbecea}
-        .muted{font-size:12px;color:#778294;margin-top:4px}
-        .pill{font-size:11px;font-weight:650;padding:8px 12px;border-radius:20px;background:#e8f4ec;color:#247746}
-        .pill.bad{background:#fcebea;color:#a33d36}
-        .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
-        .mini{background:#f8fafc;border:1px solid #edf0f4;border-radius:14px;padding:13px}
-        .mini label,.climate label{display:block;color:#7b8795;font-size:10px;letter-spacing:.55px;margin-bottom:6px}
-        .mini strong{font-size:22px;font-weight:500}
-        .mini small{font-size:12px;color:#788494;margin-left:4px}
-        .rule{height:1px;background:#e9edf2;margin:17px 0}
-        .control{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;font-size:13px}
-        button{border:1px solid #d7e0e8;border-radius:10px;background:#f7f9fb;padding:8px 14px;color:#596579;font-weight:650;cursor:pointer}
-        button.active{background:#e5f3ed;color:#23754c;border-color:#cce8d9}
-        button:disabled{opacity:.5;cursor:wait}
-        .climate{display:flex;align-items:center;justify-content:space-between;padding:9px 0}
-        .climate strong{font-size:20px;font-weight:500}
-        .climate-buttons{display:flex;gap:6px}
-        .climate-buttons button{font-size:18px;min-width:38px}
-        em{font-size:11px;color:#a16a2a;font-style:normal}
-        .schedule-panel{margin-top:16px}.schedule-description{font-size:12px;color:#778294;margin-top:-10px;margin-bottom:15px}.schedule-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.schedule-tab.selected{background:#dceef4;border-color:#168f8b;color:#126e70}.schedule-row{display:grid;grid-template-columns:110px minmax(220px,1fr) 100px;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #e9edf2}.schedule-day strong{display:block;font-size:13px}.schedule-day small{display:block;color:#8993a0;font-size:10px;margin-top:3px}.schedule-text-field span{display:block;color:#778294;font-size:10px;margin-bottom:4px}.schedule-text-field input{width:100%;min-width:0;box-sizing:border-box;padding:9px;border:1px solid #d7e0e8;border-radius:9px;background:#fff;color:#202936;font:inherit}.schedule-status{grid-column:2/4;color:#778294;font-size:10px}.schedule-save{padding:8px 10px}.schedule-note{font-size:11px;color:#778294;margin-top:13px}.page.dark .schedule-description,.page.dark .schedule-day small,.page.dark .time-field span,.page.dark .schedule-note{color:#9aa9bb}.page.dark .schedule-row{border-color:#344255}.page.dark .schedule-text-field input{background:#202c3b;border-color:#40536a;color:#e6edf5}.page.dark .schedule-tab.selected{background:#183c45;border-color:#168f8b;color:#9be2e2}.footer{text-align:right;font-size:10px;color:#8993a0;padding:13px 3px}
-        @media(max-width:900px){header{grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto}.menu-toggle{display:inline-flex}.nav{grid-column:1/-1;grid-row:2;justify-content:flex-start!important;width:100%!important;overflow-x:auto;padding-bottom:4px}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.body{grid-template-columns:1fr}}
-        @media(max-width:520px){.page{padding:10px}.tiles{gap:8px}.tile{padding:12px}.value{font-size:26px}.panel{padding:14px}.connection{display:none}}
-      </style>
-      <main class="page page-${this._activePage || "overview"}${this._isDark() ? ' dark' : ''}" id="overview">
-        <header>
-          <div class="brand"><button class="menu-toggle" type="button" aria-label="Home Assistant Menü öffnen" title="Menü öffnen">☰</button><div class="logo">♨</div><div>VITODENS COCKPIT<div class="sub">Viessmann Vitodens · ESP32 / ESPHome</div></div></div>
-          <nav class="nav" aria-label="Cockpit-Navigation"><button class="${this._activePage === "overview" ? "active" : ""}" data-page="overview">⌂ Übersicht</button><button class="${this._activePage === "heating" ? "active" : ""}" data-page="heating">♨ Heizung</button><button class="${this._activePage === "hotwater" ? "active" : ""}" data-page="hotwater">◉ Warmwasser</button><button class="${this._activePage === "diagnostics" ? "active" : ""}" data-page="diagnostics">▤ Diagnose</button><button class="${this._activePage === "schedules" ? "active" : ""}" data-page="schedules">◷ Zeitpläne</button></nav>
-          <div class="connection">● Home Assistant verbunden</div>
-        </header>
-        ${this._activePage !== "overview" ? '<div class="page-title">' + ({heating:"Heizung",hotwater:"Warmwasser",diagnostics:"Diagnose",schedules:"Zeitpläne"}[this._activePage] || "") + '</div>' : ""}
-        <section class="tiles">
-          ${this._tile("AUSSENTEMPERATUR","outside","#0876b5","#eaf3fa","°C",1)}
-          ${this._tile("KESSELTEMPERATUR","boiler","#8752c7","#f2ecfa","°C",1)}
-          ${this._tile("BRENNERLEISTUNG","power","#178f83","#e8f4f2","%",0)}
-          ${this._tile("VORLAUFTEMPERATUR","flow","#c17a16","#f8f1e5","°C",1)}
-        </section>
-        <section class="body">
-          <div class="panel" id="heating">
-            <div class="heading">HEIZUNGSÜBERSICHT</div>
-            <div class="status">
-              <div class="status-left"><span class="dot ${fault ? "bad" : ""}"></span><div><strong>${status}</strong><div class="muted">${burner ? "Brenner läuft" : "Brenner aktuell aus"}</div></div></div>
-              <span class="pill ${fault ? "bad" : ""}">${fault ? "Störung erkannt" : "Anlage ohne Störung"}</span>
-            </div>
-            <div class="grid">
-              ${this._mini("RAUMTEMPERATUR","room","°C",1)}
-              ${this._mini("WARMWASSER SPEICHER","dhw","°C",1)}
-              ${this._mini("BRENNERSTARTS","starts","",0)}
-              ${this._mini("BRENNER BETRIEBSSTUNDEN","runtime","h",1)}
-              ${this._mini("PUMPENDREHZAHL","pump","%",0)}
-              ${this._mini("HEIZKURVE NEIGUNG","slope","",1)}
-            </div>
-            <div class="rule"></div>
-            <div class="heading" id="hotwater">TEMPERATURREGELUNG</div>
-            <div id="room-control">${this._climate("roomClimate","Raumthermostat")}</div>
-            <div id="water-control">${this._climate("dhwClimate","Warmwasser-Solltemperatur")}</div>
-          </div>
-          <div class="panel" id="hotwater-details">
-            <div class="heading">WARMWASSER – BETRIEBSWERTE</div>
-            <div class="tiles">
-              ${this._tile("SPEICHERTEMPERATUR","dhw","#0876b5","#eaf3fa","°C",1)}
-              ${this._tile("WARMWASSER-AUSTRITT","dhwOutlet","#c17a16","#f8f1e5","°C",1)}
-            </div>
-            <div class="rule"></div>
-            <div class="heading">LADEZUSTAND</div>
-            <div class="control"><span>Warmwasserbereitung</span><strong>${this._state("dhwStatus","Nicht verfügbar")}</strong></div>
-            ${this._binaryStatus("dhwPump","Speicherladepumpe","♨")}
-            ${this._binaryStatus("circulation","Zirkulationspumpe","↻")}
-            <div class="rule"></div>
-            <div class="heading">TEMPERATURREGELUNG</div>
-            ${this._climate("dhwClimate","Warmwasser-Solltemperatur")}
-          </div>
-          <div class="panel" id="diagnostics">
-            <div class="heading">SCHNELLSTEUERUNG</div>
-            ${this._switch("eco","Sparbetrieb","☾")}
-            ${this._switch("party","Partybetrieb","✦")}
-            <div class="rule"></div>
-            <div class="heading">PUMPENSTATUS</div>
-            ${this._binaryStatus("dhwPump","Speicherladepumpe","♨")}
-            ${this._binaryStatus("circulation","Zirkulationspumpe","↻")}
-            <div class="rule"></div>
-            <div class="heading">HEIZKURVE</div>
-            <div class="control"><span>Neigung</span><strong>${this._state("slope")}</strong></div>
-            <div class="control"><span>Niveau</span><strong>${this._state("level")}</strong></div>
-            <div class="rule"></div>
-            <div class="heading">STÖRUNGSDIAGNOSE</div>
-            <div class="control"><span>Heizungsstörung</span><span class="pill ${fault ? "bad" : ""}">${fault ? "Aktiv" : "Keine Störung"}</span></div>
-          </div>
-        </section>
-        ${this._scheduleCard()}\n        <div class="footer">Live-Daten aus Home Assistant · Werte werden automatisch aktualisiert · Vitodens Cockpit 1.8.1</div>
-      </main>`;
-    this.shadowRoot.innerHTML = content;
-
+    this.shadowRoot.querySelector(".nav").scrollLeft=navScroll;
+    this.shadowRoot.querySelector("[data-dismiss]")?.addEventListener("click",()=>{this._notice="";this._render();});
     const menuToggle = this.shadowRoot.querySelector(".menu-toggle");
     if (menuToggle) menuToggle.addEventListener("click", () => {
       this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
@@ -601,7 +609,9 @@ class VitodensCockpitPanel extends HTMLElement {
     this.shadowRoot.querySelectorAll("[data-page]").forEach(button => {
       button.addEventListener("click", () => {
         this._activePage = button.dataset.page;
-        this._render();
+        if (this._activePage==="schedules" && page==="hotwater") this._scheduleType="hotwater";
+        if (this._activePage==="schedules" && page==="heating") this._scheduleType="heating";
+        this._forceRender=true; this._render(); this._forceRender=false;
       });
     });
     this.shadowRoot.querySelectorAll("[data-schedule-type]").forEach(button => button.addEventListener("click", () => { this._scheduleType = button.dataset.scheduleType; this._render(); }));
@@ -612,11 +622,12 @@ class VitodensCockpitPanel extends HTMLElement {
       const row = input.closest(".schedule-row");
       const save = row && row.querySelector("[data-schedule-save]");
       if (save) save.disabled = !this._validSchedule(this._scheduleDraft[id]) || !!this._schedulePending[id];
+      const timeline=row?.querySelector(".timeline"); if(timeline){timeline.outerHTML=this._timeline(input.value).split('<div class="timeline-labels">')[0];}
     }));
     this.shadowRoot.querySelectorAll("[data-schedule-save]").forEach(button => button.addEventListener("click", async () => {
       const id = button.dataset.scheduleSave;
       const value = (this._scheduleDraft[id] || "").trim().replace(/\s+/g, " ");
-      if (!id || !this._validSchedule(value) || this._schedulePending[id]) return;
+      if (!id || !id.startsWith("text.") || !this._hass.states[id] || ["unknown","unavailable"].includes(this._hass.states[id].state) || !this._validSchedule(value) || this._schedulePending[id]) return;
       button.disabled = true;
       const pending = {value};
       this._schedulePending[id] = pending;
@@ -625,7 +636,7 @@ class VitodensCockpitPanel extends HTMLElement {
       try {
         await this._hass.callService("text", "set_value", {entity_id:id, value});
         const actual = this._hass.states[id] && this._hass.states[id].state;
-        if (actual && actual.trim().replace(/\s+/g, " ") === value) {
+        if (actual != null && !["unknown","unavailable"].includes(actual) && this._canonicalSchedule(actual) === this._canonicalSchedule(value)) {
           delete this._schedulePending[id];
           delete this._scheduleDraft[id];
           this._scheduleStatus[id] = "Gespeichert und zurückgelesen";
@@ -655,10 +666,14 @@ class VitodensCockpitPanel extends HTMLElement {
       button.addEventListener("click", async () => {
         const entityId = button.getAttribute("data-entity");
         const state = this._hass.states[entityId];
-        if (!state) return;
+        if (!state || !["on","off"].includes(state.state)) return;
         button.disabled = true;
         try {
-          await this._hass.callService("switch", state.state === "on" ? "turn_off" : "turn_on", {entity_id: entityId});
+          await this._hass.callService(entityId.split(".")[0], state.state === "on" ? "turn_off" : "turn_on", {entity_id: entityId});
+        } catch (error) {
+          this._notice = "Befehl fehlgeschlagen. Bitte Verbindung und Entität prüfen.";
+          this._render();
+          console.error(error);
         } finally {
           button.disabled = false;
         }
@@ -669,12 +684,19 @@ class VitodensCockpitPanel extends HTMLElement {
       button.addEventListener("click", async () => {
         const entityId = button.getAttribute("data-climate");
         const state = this._hass.states[entityId];
-        if (!state || state.attributes.temperature == null) return;
+        if (!state || ["unknown","unavailable"].includes(state.state) || state.attributes.temperature == null) return;
         const step = Number(button.getAttribute("data-step"));
-        const next = Math.round((Number(state.attributes.temperature) + step) * 2) / 2;
+        const increment = Number(state.attributes.target_temp_step) || 1;
+        const min = Number(state.attributes.min_temp ?? -Infinity), max=Number(state.attributes.max_temp ?? Infinity);
+        const next = Math.min(max,Math.max(min, Math.round((Number(state.attributes.temperature) + step*increment)*100)/100));
+        if(!Number.isFinite(next) || next===Number(state.attributes.temperature)) return;
         button.disabled = true;
         try {
           await this._hass.callService("climate", "set_temperature", {entity_id: entityId, temperature: next});
+        } catch (error) {
+          this._notice = "Befehl fehlgeschlagen. Bitte Verbindung und Entität prüfen.";
+          this._render();
+          console.error(error);
         } finally {
           button.disabled = false;
         }
@@ -685,3 +707,4 @@ class VitodensCockpitPanel extends HTMLElement {
 if (!customElements.get("vitodens-cockpit-panel")) {
   customElements.define("vitodens-cockpit-panel", VitodensCockpitPanel);
 }
+
