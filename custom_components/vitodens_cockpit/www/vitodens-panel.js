@@ -10,11 +10,17 @@ class VitodensCockpitPanel extends HTMLElement {
     this._scheduleStatus = {};
     this._scheduleType = "heating";
     this._activePage = "overview";
+    this._curveDraft = {};
+    this._curvePending = {};
+    this._curveMessages = {};
+    this._modePending = null;
+    this._modeMessage = "";
   }
 
   set hass(hass) {
     this._hass = hass;
     this._remember();
+    this._reconcileControls();
     Object.entries(this._schedulePending || {}).forEach(([id, pending]) => {
       const actual = hass.states[id] && hass.states[id].state;
       if (actual != null && !["unknown","unavailable"].includes(actual) && this._canonicalSchedule(actual) === this._canonicalSchedule(pending.value)) {
@@ -24,7 +30,7 @@ class VitodensCockpitPanel extends HTMLElement {
       }
     });
     const active = this.shadowRoot && this.shadowRoot.activeElement;
-    if (active && active.matches && active.matches("[data-schedule-input]")) return;
+    if (active && active.matches && active.matches("[data-schedule-input], [data-curve-input]")) return;
     this._render();
   }
 
@@ -534,6 +540,181 @@ class VitodensCockpitPanel extends HTMLElement {
     return '<div class="control"><span>'+label+'</span><strong>'+this._escape(this._state(key))+'</strong></div>';
   }
 
+  _modeOptions() {
+    const id = this._resolvedId("roomClimate"), e = id && this._hass.states[id];
+    if (!id?.startsWith("climate.") || !e || ["unknown","unavailable"].includes(e.state)) return [];
+    return Array.isArray(e.attributes.preset_modes) ? e.attributes.preset_modes.filter(p => typeof p === "string" && p !== "none") : [];
+  }
+
+  _modeLabel(preset) {
+    return String(preset).replace(/^[^\p{L}\p{N}]+/u,"").trim() || preset;
+  }
+
+  _modeConfirmed(preset) {
+    const status = this._state("heatingMode", "");
+    if (status) return this._normalize(status) === this._normalize(preset);
+    const climate = this._entity("roomClimate");
+    return climate?.attributes.preset_mode === preset;
+  }
+
+  _modeControls() {
+    const options = this._modeOptions();
+    const status = this._state("heatingMode", "") || this._entity("roomClimate")?.attributes.preset_mode || "Nicht verfügbar";
+    const pending = this._modePending;
+    const icons = {"aus":"power","nur warmwasser":"water-outline","heizung und warmwasser":"fire","nur nachtabsenkung":"weather-night","dauerhaft tagbetrieb":"white-balance-sunny"};
+    return '<div class="mode-current"><span class="mode-state-label">Aktuelle Heizungsbetriebsart</span><strong>'+this._escape(this._modeLabel(status))+'</strong></div>'+
+      (options.length ? '<div class="mode-options" role="group" aria-label="Heizmodus auswählen">'+options.map(p=>{
+        const active=this._modeConfirmed(p);
+        return '<button class="mode-option '+(active?"selected":"")+'" type="button" data-heating-mode="'+this._escape(p)+'" aria-pressed="'+active+'" '+(pending?"disabled":"")+'>'+this._icon(icons[this._normalize(p)] || "thermostat")+'<span>'+this._escape(this._modeLabel(p))+'</span>'+(active?this._icon("check-circle-outline"):"")+'</button>';
+      }).join("")+'</div>' : '<p class="curve-note">Keine auswählbaren Betriebsarten vom Raumthermostat verfügbar.</p>')+
+      '<p class="write-status" role="status">'+this._escape(this._modeMessage || "")+'</p>';
+  }
+
+  _reconcileControls() {
+    if (this._modePending && this._modeConfirmed(this._modePending.value)) {
+      clearTimeout(this._modePending.timer); this._modePending=null;
+      this._modeMessage=this._state("heatingMode","") ? "Betriebsart zurückgemeldet." : "Betriebsart von Home Assistant gemeldet.";
+    }
+    for (const [key,pending] of Object.entries(this._curvePending)) {
+      const current=this._curveSetting(key);
+      if (current.id===pending.id && current.live!==null && Math.abs(current.live-pending.value)<0.0001) {
+        clearTimeout(pending.timer); delete this._curvePending[key]; delete this._curveDraft[key];
+        this._curveMessages[key]="Wert zurückgemeldet.";
+      }
+    }
+  }
+
+  async _setHeatingMode(preset) {
+    if(this._modePending || !this._modeOptions().includes(preset) || this._modeConfirmed(preset)) return;
+    const id=this._resolvedId("roomClimate");
+    const pending={value:preset};
+    this._modePending=pending; this._modeMessage="Betriebsart wird angefordert …";
+    pending.timer=setTimeout(()=>{
+      if(this._modePending!==pending)return;
+      this._modePending=null; this._modeMessage="Keine passende Rückmeldung. Bitte Verbindung prüfen."; this._render();
+    },20000);
+    this._render();
+    try {
+      await this._hass.callService("climate","set_preset_mode",{entity_id:id,preset_mode:preset});
+      this._reconcileControls();
+    } catch(error) {
+      if(this._modePending===pending){clearTimeout(pending.timer);this._modePending=null;this._modeMessage="Modus konnte nicht gesendet werden.";}
+      console.error("Vitodens Cockpit: Betriebsart",error);
+    }
+    this._render();
+  }
+
+  _curveSetting(key) {
+    const exact=this._ids()[key];
+    const aliases=[this._normalize("Heizkurve "+(key==="slope"?"Neigung":"Niveau")+" einstellen"),this._normalize("Heizkurve "+(key==="slope"?"Neigung":"Niveau"))];
+    const states=this._hass?.states || {};
+    let id=states[exact] ? exact : undefined;
+    if(!id){
+      const matches=Object.entries(states).filter(([id,e])=>id.startsWith("number.") && aliases.some(alias=>{
+        const name=this._normalize(e.attributes?.friendly_name), slug=this._normalize(id.split(".")[1]);
+        return name===alias || name.endsWith(" "+alias) || slug===alias || slug.endsWith(" "+alias);
+      }));
+      if(matches.length===1) id=matches[0][0];
+    }
+    const entity=id && states[id], attr=entity?.attributes || {};
+    const numeric=v=>v!==null && v!==undefined && v!=="" && Number.isFinite(Number(v)) ? Number(v):null;
+    const live=numeric(entity?.state);
+    const readId=key==="slope"?"sensor.heizkurve_neigung":"sensor.heizkurve_niveau";
+    const read=numeric(states[readId]?.state) ?? numeric(this._state(key,""));
+    const min=numeric(attr.min) ?? (key==="slope"?0.2:0);
+    const max=numeric(attr.max) ?? (key==="slope"?3.5:40);
+    const step=numeric(attr.step) ?? (key==="slope"?0.1:1);
+    const usable=!!entity && live!==null && step>0 && max>=min;
+    return {id,live,actual:live ?? read,min,max,step,usable,value:this._curveDraft[key] ?? live ?? read};
+  }
+
+  _curveValid(setting,value) {
+    if(!setting.usable || !Number.isFinite(value) || value<setting.min-1e-8 || value>setting.max+1e-8) return false;
+    const n=(value-setting.min)/setting.step;
+    return Math.abs(n-Math.round(n))<0.0001;
+  }
+
+  _curveFmt(value,key) {
+    return Number.isFinite(value) ? value.toLocaleString("de-DE",{minimumFractionDigits:key==="slope"?1:0,maximumFractionDigits:key==="slope"?2:1}) : "—";
+  }
+
+  _curveChart(slope,level,actualSlope,actualLevel) {
+    const W=720,H=340,L=62,R=22,T=26,B=58, PW=W-L-R,PH=H-T-B;
+    const outside=Number(this._state("outside","NaN")), flow=Number(this._state("flow","NaN"));
+    // Illustrative weather compensation model, not the controller's internal algorithm.
+    const modeled=(x,s,n)=>20+n+s*20*Math.pow(Math.max(0,20-x)/20,0.8);
+    const valid=Number.isFinite(slope)&&Number.isFinite(level);
+    const actualValid=Number.isFinite(actualSlope)&&Number.isFinite(actualLevel);
+    if(!valid&&!actualValid)return '<div class="curve-empty">Noch keine Werte für Neigung und Niveau verfügbar.</div>';
+    const visibleActual=Number.isFinite(outside)&&Number.isFinite(flow)&&outside>=-30&&outside<=20;
+    const minY=Math.min(0,Math.floor(Math.min(valid?modeled(20,slope,level):0,actualValid?modeled(20,actualSlope,actualLevel):0,visibleActual?flow:0)/10)*10);
+    const maxY=Math.max(80,Math.ceil(Math.max(valid?modeled(-30,slope,level):0,actualValid?modeled(-30,actualSlope,actualLevel):0,visibleActual?flow:0)/10)*10);
+    const x=v=>L+(v+30)/50*PW, y=v=>T+(maxY-v)/(maxY-minY)*PH;
+    const path=(s,n)=>Array.from({length:51},(_,i)=>(i?"L":"M")+x(i-30).toFixed(2)+" "+y(modeled(i-30,s,n)).toFixed(2)).join(" ");
+    const ystep=Math.max(10,Math.ceil((maxY-minY)/60)*10);
+    let grid="";
+    for(let v=minY;v<=maxY;v+=ystep)grid+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y(v)+'" y2="'+y(v)+'"/><text x="'+(L-10)+'" y="'+(y(v)+4)+'" text-anchor="end">'+v+'</text>';
+    for(let v=-30;v<=20;v+=10)grid+='<line x1="'+x(v)+'" x2="'+x(v)+'" y1="'+T+'" y2="'+(H-B)+'"/><text x="'+x(v)+'" y="'+(H-B+22)+'" text-anchor="middle">'+v+'</text>';
+    const changed=valid&&actualValid&&(Math.abs(slope-actualSlope)>0.0001||Math.abs(level-actualLevel)>0.0001);
+    const actualLine=changed?'<path class="curve-old" d="'+path(actualSlope,actualLevel)+'"/>':"";
+    const line=valid?'<path class="curve-line" d="'+path(slope,level)+'"/>':actualValid?'<path class="curve-line" d="'+path(actualSlope,actualLevel)+'"/>':"";
+    const marker=visibleActual?'<circle cx="'+x(outside)+'" cy="'+y(flow)+'" r="6" class="curve-marker"><title>Gemessen: '+this._curveFmt(outside,"slope")+' °C außen, '+this._curveFmt(flow,"slope")+' °C Vorlauf</title></circle>':"";
+    return '<svg class="curve-svg" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Heizkurve als Orientierungsmodell; Vorlauf in Abhängigkeit von der Außentemperatur"><g class="curve-grid">'+grid+'</g><text class="curve-axis" x="'+L+'" y="15">Vorlauf (°C)</text><text class="curve-axis" x="'+(L+PW/2)+'" y="'+(H-9)+'" text-anchor="middle">Außentemperatur (°C)</text>'+actualLine+line+marker+'</svg><div class="curve-legend"><span><i class="legend-line"></i>'+(changed?"Vorschau":"Aktuelle Modellkurve")+'</span>'+(changed?'<span><i class="legend-old"></i>Bisherige Modellkurve</span>':"")+(visibleActual?'<span><i class="legend-point"></i>Aktueller Messpunkt</span>':"")+'</div>';
+  }
+
+  _curveGraph() {
+    const s=this._curveSetting("slope"), n=this._curveSetting("level");
+    return this._curveChart(s.value,n.value,s.actual,n.actual);
+  }
+
+  _curveControl(key,title,description) {
+    const c=this._curveSetting(key), pending=this._curvePending[key];
+    const value=c.value, changed=c.usable&&this._curveValid(c,value)&&Math.abs(value-c.live)>0.0001;
+    return '<div class="curve-control"><div class="curve-control-head"><div><strong>'+title+'</strong><p>'+description+'</p></div><output data-curve-output="'+key+'">'+this._curveFmt(value,key)+(key==="level"?" K":"")+'</output></div><div class="curve-adjust"><button data-curve-step="'+key+'" data-direction="-1" aria-label="'+title+' senken" '+(!c.usable||pending?"disabled":"")+' >−</button><input data-curve-input="'+key+'" type="range" min="'+c.min+'" max="'+c.max+'" step="'+c.step+'" value="'+(value??c.min)+'" aria-label="'+title+'" '+(!c.usable||pending?"disabled":"")+'><button data-curve-step="'+key+'" data-direction="1" aria-label="'+title+' erhöhen" '+(!c.usable||pending?"disabled":"")+' >+</button></div><div class="curve-bounds"><span>'+this._curveFmt(c.min,key)+'</span><span>'+this._curveFmt(c.max,key)+'</span></div><div class="curve-control-foot"><span>Aktuell: <b>'+this._curveFmt(c.actual,key)+'</b></span><button data-curve-save="'+key+'" '+(!changed||pending?"disabled":"")+'>'+(pending?"Warte auf Rückmeldung …":"Übernehmen")+'</button></div><p data-curve-message="'+key+'" class="write-status" role="status">'+this._escape(!c.usable?"Schreibbare Number-Entität nicht verfügbar.":this._curveMessages[key] || "")+'</p></div>';
+  }
+
+  _curvePage() {
+    return '<div class="curve-layout">'+this._card("Grafische Heizkurve",'<div class="curve-live"><div><small>Außentemperatur</small><strong>'+this._number("outside",1)+' °C</strong></div><div><small>Vorlauf gemessen</small><strong>'+this._number("flow",1)+' °C</strong></div></div><div data-curve-graph>'+this._curveGraph()+'</div><p class="curve-note">Orientierungsmodell bei 20 °C Raumreferenz, keine exakte Viessmann-Reglerkennlinie. Der Messpunkt zeigt den tatsächlichen Vorlauf; Betriebszustand und Regelung können ihn beeinflussen.</p>')+this._card("Heizkurve einstellen",this._curveControl("slope","Neigung","Steilheit bei sinkender Außentemperatur")+this._curveControl("level","Niveau","Verschiebung der Kennlinie nach oben oder unten")+'<p class="curve-note">Änderungen erscheinen zunächst als Vorschau. Erst „Übernehmen“ schreibt den jeweiligen Wert an die Heizung.</p>')+'</div>';
+  }
+
+  _previewCurve(key,value) {
+    const c=this._curveSetting(key);
+    if(this._curvePending[key]||!this._curveValid(c,value))return;
+    this._curveDraft[key]=value; delete this._curveMessages[key];
+    const output=this.shadowRoot.querySelector('[data-curve-output="'+key+'"]');
+    const input=this.shadowRoot.querySelector('[data-curve-input="'+key+'"]');
+    const save=this.shadowRoot.querySelector('[data-curve-save="'+key+'"]');
+    const msg=this.shadowRoot.querySelector('[data-curve-message="'+key+'"]');
+    const graph=this.shadowRoot.querySelector("[data-curve-graph]");
+    if(output)output.textContent=this._curveFmt(value,key)+(key==="level"?" K":"");
+    if(input)input.value=value;
+    if(save)save.disabled=Math.abs(value-c.live)<0.0001;
+    if(msg)msg.textContent="";
+    if(graph)graph.innerHTML=this._curveGraph();
+  }
+
+  async _saveCurve(key) {
+    const c=this._curveSetting(key),value=this._curveDraft[key];
+    if(this._curvePending[key]||!this._curveValid(c,value)||Math.abs(value-c.live)<0.0001)return;
+    const pending={id:c.id,value};
+    this._curvePending[key]=pending;this._curveMessages[key]="Schreibbefehl wird gesendet …";
+    pending.timer=setTimeout(()=>{
+      if(this._curvePending[key]!==pending)return;
+      delete this._curvePending[key];
+      this._curveMessages[key]="Keine passende Rückmeldung – Vorschau bleibt erhalten.";
+      this._render();
+    },20000);
+    this._render();
+    try{
+      await this._hass.callService("number","set_value",{entity_id:c.id,value});
+      this._reconcileControls();
+    }catch(error){
+      if(this._curvePending[key]===pending){clearTimeout(pending.timer);delete this._curvePending[key];this._curveMessages[key]="Schreiben fehlgeschlagen – Vorschau bleibt erhalten.";}
+      console.error("Vitodens Cockpit: Heizkurve",error);
+    }
+    this._render();
+  }
+
   _styles() { return `
     :host{display:block;font-family:Inter,Roboto,"Segoe UI",sans-serif;font-size:14px;min-width:0}
     *{box-sizing:border-box}
@@ -559,6 +740,19 @@ class VitodensCockpitPanel extends HTMLElement {
     .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px;margin-bottom:18px}.metric{display:flex;flex-direction:column;align-items:stretch;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:19px;min-width:0;padding:16px;box-shadow:var(--shadow);overflow:hidden;min-height:144px}.metric:hover{box-shadow:0 5px 20px #163c4e18}.metric-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:11px}.metric-icon{display:grid;place-items:center;width:39px;height:39px;border-radius:13px;background:color-mix(in srgb,var(--accent) 15%,var(--surface));color:var(--accent)}.chart-icon{color:var(--muted)}.chart-icon ha-icon{--mdc-icon-size:17px}.metric-label{color:var(--muted);font-size:12px;font-weight:600;overflow-wrap:anywhere}.metric-value{font-size:clamp(24px,3vw,35px);font-weight:700;letter-spacing:-1.1px;line-height:1.4;white-space:nowrap}.metric-value small{font-size:12px;letter-spacing:0;color:var(--muted);font-weight:500}.spark{height:23px;width:100%;display:block;margin-top:3px}.spark:empty{display:none}
     .split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px;margin-bottom:15px}.panel{padding:21px;border-radius:20px;border:1px solid var(--line);background:var(--surface);min-width:0;box-shadow:var(--shadow)}.panel h2{font-size:17px;font-weight:750;letter-spacing:-.3px;margin:0 0 15px}.panel .metrics{grid-template-columns:repeat(2,minmax(0,1fr));margin:0}.panel .metric{box-shadow:none;background:var(--soft);min-height:120px;padding:12px}.panel .metric-value{font-size:26px}.control,.climate{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:49px;padding:10px 0;border-bottom:1px solid var(--line)}.control:last-child,.climate:last-child{border-bottom:0}.control strong{text-align:right;font-size:13px;overflow-wrap:anywhere;min-width:0}.control>span:first-child{color:var(--muted);min-width:0}.climate label{display:block;color:var(--muted);font-size:12px;margin-bottom:3px}.climate strong{font-size:24px;letter-spacing:-.6px}.climate-buttons{display:flex;gap:7px}.climate-buttons button{width:45px;height:45px;font-size:22px;padding:0;background:var(--soft)}.control button.active{background:var(--goodbg);color:var(--good)}.text-link{display:flex;align-items:center;gap:5px;border:0;background:transparent;color:var(--brand);padding:10px 0 0;min-height:38px;font-size:13px}.text-link ha-icon{--mdc-icon-size:16px}em{font-size:11px;font-style:normal;color:var(--muted)}
     .schedule-panel{margin-bottom:18px}.schedule-description,.schedule-note,.schedule-day small,.schedule-status{font-size:12px;color:var(--muted)}.schedule-tabs{display:flex;gap:7px;flex-wrap:wrap;margin:15px 0 20px}.schedule-tab.selected{background:var(--goodbg);color:var(--brand);border-color:var(--brand)}.schedule-row{display:grid;grid-template-columns:112px minmax(0,1fr) auto;gap:8px 12px;align-items:center;padding:15px 0;border-top:1px solid var(--line)}.schedule-day strong,.schedule-day small{display:block;overflow-wrap:anywhere}.schedule-day small{margin-top:5px}.schedule-text-field{min-width:0}.schedule-text-field span{display:block;font-size:11px;color:var(--muted);margin-bottom:4px}.schedule-text-field input{width:100%;min-width:0;border:1px solid var(--line);border-radius:9px;background:var(--soft);color:var(--ink);font:inherit;padding:12px}.schedule-save{background:var(--brand);color:var(--surface);border:0;align-self:end}.schedule-status{grid-column:2/-1;min-height:14px}.schedule-note{line-height:1.55;margin-top:14px}.timeline{height:13px;position:relative;background:var(--soft);border:1px solid var(--line);border-radius:5px;overflow:hidden;margin-top:7px}.timeline span{position:absolute;height:100%;background:var(--brand);border-radius:2px}.timeline-labels{display:flex;justify-content:space-between;color:var(--muted);font-size:9px;margin-top:3px}
+    .mode-current{display:flex;flex-direction:column;gap:4px;padding:13px 15px;background:var(--goodbg);border-radius:13px;margin:0 0 12px;color:var(--good)}
+    .mode-state-label{font-size:11px;font-weight:600}.mode-current strong{font-size:18px;line-height:1.3}
+    .mode-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.mode-option{display:flex;align-items:center;text-align:left;gap:8px;min-height:46px;padding:10px;font-size:12px;line-height:1.35;white-space:normal}.mode-option span{flex:1;min-width:0;overflow-wrap:anywhere}.mode-option ha-icon{--mdc-icon-size:18px;color:var(--muted)}.mode-option.selected{background:var(--goodbg);border-color:var(--brand);color:var(--brand)}.mode-option.selected ha-icon{color:var(--brand)}
+    .write-status{font-size:12px;color:var(--muted);line-height:1.45;margin:8px 0;min-height:0}.write-status:empty{display:none}
+    .curve-layout{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);align-items:start;gap:16px}
+    .curve-live{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px}.curve-live>div{background:var(--soft);border:1px solid var(--line);border-radius:13px;padding:12px 14px;min-width:0}.curve-live small{display:block;color:var(--muted);font-size:12px}.curve-live strong{font-size:24px;letter-spacing:-.6px;display:block;margin-top:3px;white-space:nowrap}
+    .curve-svg{display:block;width:100%;height:auto;overflow:visible}.curve-grid line{stroke:var(--line);stroke-width:1}.curve-grid text,.curve-axis{fill:var(--muted);font-family:inherit;font-size:14px}.curve-axis{font-weight:650}.curve-line,.curve-old{fill:none;stroke:var(--brand);stroke-width:3;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}.curve-old{stroke:var(--muted);stroke-dasharray:6 6;stroke-width:2}.curve-marker{fill:#e87945;stroke:var(--surface);stroke-width:2;vector-effect:non-scaling-stroke}
+    .curve-empty{min-height:200px;background:var(--soft);border-radius:14px;display:grid;place-items:center;text-align:center;padding:20px;color:var(--muted)}.curve-legend{display:flex;flex-wrap:wrap;gap:8px 14px;justify-content:center;margin:5px 0 14px;font-size:11px;color:var(--muted)}.curve-legend span{display:inline-flex;align-items:center;gap:6px}.curve-legend i{width:20px;height:3px;border-radius:4px;background:var(--brand)}.curve-legend .legend-old{height:0;border-top:2px dashed var(--muted);background:none}.curve-legend .legend-point{width:9px;height:9px;background:#e87945;border-radius:50%}
+    .curve-note{font-size:12px;color:var(--muted);line-height:1.5;margin:12px 0 0}.curve-control{padding:15px 0;border-top:1px solid var(--line)}.curve-control-head{display:flex;justify-content:space-between;align-items:start;gap:12px}.curve-control-head strong{font-size:16px}.curve-control-head p{font-size:12px;color:var(--muted);margin:4px 0 12px}.curve-control output{font-size:28px;color:var(--brand);font-weight:750;white-space:nowrap}
+    .curve-adjust{display:grid;grid-template-columns:40px minmax(0,1fr) 40px;align-items:center;gap:9px}.curve-adjust button{padding:0;font-size:22px;background:var(--soft)}.curve-adjust input{width:100%;min-width:0;accent-color:var(--brand);height:32px;margin:0;cursor:pointer}.curve-bounds{display:flex;justify-content:space-between;margin:0 49px 12px;font-size:11px;color:var(--muted)}.curve-control-foot{display:flex;justify-content:space-between;gap:6px;align-items:center;color:var(--muted);font-size:12px}.curve-control-foot button{background:var(--goodbg);color:var(--brand);font-size:12px}.curve-control-foot button:disabled{opacity:.55}
+    @media(max-width:1000px){.curve-layout{grid-template-columns:1fr}}.narrow .curve-layout{grid-template-columns:1fr}
+    @media(max-width:520px){.curve-live strong{font-size:19px}.curve-live>div{padding:10px}.curve-control output{font-size:24px}.mode-options{grid-template-columns:1fr}.curve-grid text,.curve-axis{font-size:17px}.curve-legend{justify-content:flex-start}}
+
     .notice{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;margin-bottom:12px;border-radius:12px;background:var(--badbg);color:var(--bad)}
     footer{text-align:right;color:var(--muted);font-size:11px;margin:19px 0 0}
     .history-backdrop{position:fixed;inset:0;z-index:9999;background:#071e2a99;display:grid;place-items:center;padding:16px;backdrop-filter:blur(4px)}.history-dialog{width:min(760px,100%);max-height:90vh;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:22px;padding:24px;box-shadow:0 24px 80px #0004}.history-head{display:flex;justify-content:space-between;gap:12px}.history-head h2{margin:6px 0;font-size:24px}.history-kicker,.history-sub,.history-foot{font-size:12px;color:var(--muted)}.history-close{font-size:23px;align-self:start}.history-range{display:flex;gap:7px;flex-wrap:wrap;margin-top:18px}.history-range button.selected{background:var(--goodbg);color:var(--brand)}.history-current{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:16px 0}.history-current strong{font-size:32px}.history-current small,.history-current span{font-size:13px;color:var(--muted)}.history-chart{height:245px;background:var(--soft);border-radius:15px;padding:14px}.history-chart svg{width:100%;height:100%;overflow:visible}.history-chart line{stroke:var(--line);stroke-width:1}.history-chart polyline{fill:none;stroke:var(--history-accent);stroke-width:2;vector-effect:non-scaling-stroke;stroke-linecap:round;stroke-linejoin:round}.history-empty{display:grid;place-items:center;height:100%;text-align:center;color:var(--muted)}.history-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0}.history-stats div{padding:12px;background:var(--soft);border-radius:10px}.history-stats span{display:block;color:var(--muted);font-size:10px;margin-bottom:4px}
@@ -571,7 +765,7 @@ class VitodensCockpitPanel extends HTMLElement {
   _render() {
     if (!this.shadowRoot || !this._hass) return;
     const page = this._activePage || "overview";
-    const tabs = {overview:["Übersicht","view-dashboard-outline"],heating:["Heizung","radiator"],hotwater:["Warmwasser","water-outline"],diagnostics:["Diagnose","pulse"],schedules:["Zeitpläne","calendar-clock"]};
+    const tabs = {overview:["Übersicht","view-dashboard-outline"],heating:["Heizung","radiator"],curve:["Heizkurve","chart-line"],hotwater:["Warmwasser","water-outline"],diagnostics:["Diagnose","pulse"],schedules:["Zeitpläne","calendar-clock"]};
     const m = (title,key,icon,color,unit,digits) => this._metric(title,key,icon,color,unit,digits);
     const metrics = (...items) => '<div class="metrics">'+items.join("")+'</div>';
     const outside = () => m("Außentemperatur","outside","weather-partly-cloudy","#478ed9","°C");
@@ -588,17 +782,18 @@ class VitodensCockpitPanel extends HTMLElement {
     const connectionLabel = connected==="on"?"Optolink verbunden":connected==="off"?"Optolink getrennt":"Home Assistant";
     const hero = '<section class="hero"><div><div class="hero-kicker">'+this._icon("home-thermometer-outline")+' Heizungsanlage</div><h2>'+status+'</h2><p>'+ (burner==="on"?"Brenner läuft":burner==="off"?"Brenner in Bereitschaft":"Brennerstatus nicht verfügbar")+'</p><span class="hero-chip '+(fault==="on"?"fault":"")+'"><i></i>'+ (fault==="on"?"Störung erkannt":fault==="off"?"Keine Störung":"Störungsstatus unbekannt")+'</span></div><div class="hero-reading"><span>Kesseltemperatur</span><strong>'+this._number("boiler")+'<small> °C</small></strong><div class="hero-meter"><span style="width:'+Math.max(0,Math.min(100,Number(this._state("boiler","0"))||0))+'%"></span></div></div></section>';
     const controls = this._card("Temperaturregelung",this._climate("roomClimate","Raum-Solltemperatur")+this._climate("dhwClimate","Warmwasser-Solltemperatur"));
-    const mode = this._card("Betriebsmodus",this._switch("eco","Sparbetrieb","☾")+this._switch("party","Partybetrieb","✦")+this._reading("Temperaturmodus","temperatureMode"));
+    const mode = this._card("Betriebsmodus",this._modeControls()+this._switch("eco","Sparbetrieb","☾")+this._switch("party","Partybetrieb","✦")+this._reading("Temperaturmodus","temperatureMode"));
     let body;
-    if(page==="overview") body = hero+metrics(outside(),flow(),room(),water())+'<div class="split">'+controls+this._card("Anlagenstatus",this._statusRow("Brenner","burner")+this._statusRow("Speicherladepumpe","dhwPump")+this._statusRow("Zirkulationspumpe","circulation")+this._link("diagnostics","Zur Diagnose"))+'</div><div class="split">'+mode+this._card("Leistung & Betrieb",metrics(power(),pump())+this._link("heating","Heizungsdetails"))+'</div>';
-    if(page==="heating") body = metrics(outside(),boiler(),flow(),room(),power(),pump(),m("Interne Pumpe","internalSpeed","pump","#299c88","%",0),m("Volumenstrom","volume","waves","#478ed9","l/h",0))+'<div class="split">'+this._card("Raumtemperatur",this._climate("roomClimate","Raum-Solltemperatur")+this._climate("reducedClimate","Reduzierte Temperatur")+this._climate("comfortClimate","Komforttemperatur"))+mode+'</div><div class="split">'+this._card("Heizkurve",this._reading("Neigung","slope")+this._reading("Niveau","level")+this._reading("Heizungsbetriebsart","heatingMode"))+this._card("Heizkreis",this._statusRow("Interne Pumpe","internalPump")+this._statusRow("Frostschutz","frost")+this._link("schedules","Heizzeiten bearbeiten"))+'</div>';
+    if(page==="overview") body = hero+metrics(outside(),flow(),room(),water())+'<div class="split">'+mode+controls+'</div><div class="split">'+this._card("Anlagenstatus",this._statusRow("Brenner","burner")+this._statusRow("Speicherladepumpe","dhwPump")+this._statusRow("Zirkulationspumpe","circulation")+this._link("diagnostics","Zur Diagnose"))+this._card("Leistung & Betrieb",metrics(power(),pump())+this._link("heating","Heizungsdetails"))+'</div>';
+    if(page==="heating") body = metrics(outside(),boiler(),flow(),room(),power(),pump(),m("Interne Pumpe","internalSpeed","pump","#299c88","%",0),m("Volumenstrom","volume","waves","#478ed9","l/h",0))+'<div class="split">'+this._card("Raumtemperatur",this._climate("roomClimate","Raum-Solltemperatur")+this._climate("reducedClimate","Reduzierte Temperatur")+this._climate("comfortClimate","Komforttemperatur"))+mode+'</div><div class="split">'+this._card("Heizkurve",this._reading("Neigung","slope")+this._reading("Niveau","level")+this._reading("Heizungsbetriebsart","heatingMode")+this._link("curve","Heizkurve einstellen"))+this._card("Heizkreis",this._statusRow("Interne Pumpe","internalPump")+this._statusRow("Frostschutz","frost")+this._link("schedules","Heizzeiten bearbeiten"))+'</div>';
     if(page==="hotwater") body = metrics(water(),m("Warmwasser-Austritt","dhwOutlet","water-percent","#478ed9","°C"))+'<div class="split">'+this._card("Warmwasserregelung",this._climate("dhwClimate","Warmwasser-Solltemperatur")+this._reading("Warmwasserbereitung","dhwStatus")+this._link("schedules","Warmwasserzeiten bearbeiten"))+this._card("Pumpen & Zirkulation",this._statusRow("Speicherladepumpe","dhwPump")+this._statusRow("Zirkulationspumpe","circulation"))+'</div>';
     if(page==="diagnostics") body = metrics(m("Brennerstarts","starts","counter","#d99b37","",0),m("Betriebsstunden","runtime","clock-outline","#299c88","h",1),m("Abgastemperatur","exhaust","thermometer","#e87945","°C"),power())+'<div class="split">'+this._card("Systemstatus",this._statusRow("Heizungsstörung","fault",true)+this._statusRow("Feuerungsautomat verriegelt","lockout",true)+this._statusRow("Optolink-Verbindung","connection")+this._reading("Regelungskennung","controller")+this._reading("Heizungsinterne Uhrzeit","boilerClock"))+this._card("Fehlerhistorie",this._reading("Letzter Fehler","lastError")+Array.from({length:10},(_,i)=>this._reading("Eintrag "+(i+1),"error"+(i+1))).join(""))+'</div>';
     if(page==="schedules") body = this._scheduleCard();
+    if(page==="curve") body = this._curvePage();
     const previous = this.shadowRoot.activeElement;
-    if (previous && previous.matches && previous.matches("[data-schedule-input]") && !this._forceRender) return;
+    if (previous && previous.matches && previous.matches("[data-schedule-input], [data-curve-input]") && !this._forceRender) return;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
-    this.shadowRoot.innerHTML = '<style>'+this._styles()+'</style><main class="page '+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"")+'"><div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.0.0</footer></div></main>';
+    this.shadowRoot.innerHTML = '<style>'+this._styles()+'</style><main class="page '+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"")+'"><div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.1.0</footer></div></main>';
 
     this.shadowRoot.querySelector(".nav").scrollLeft=navScroll;
     this.shadowRoot.querySelector("[data-dismiss]")?.addEventListener("click",()=>{this._notice="";this._render();});
@@ -614,6 +809,10 @@ class VitodensCockpitPanel extends HTMLElement {
         this._forceRender=true; this._render(); this._forceRender=false;
       });
     });
+    this.shadowRoot.querySelectorAll("[data-heating-mode]").forEach(button=>button.addEventListener("click",()=>this._setHeatingMode(button.dataset.heatingMode)));
+    this.shadowRoot.querySelectorAll("[data-curve-input]").forEach(input=>input.addEventListener("input",()=>this._previewCurve(input.dataset.curveInput,Number(input.value))));
+    this.shadowRoot.querySelectorAll("[data-curve-step]").forEach(button=>button.addEventListener("click",()=>{const key=button.dataset.curveStep,c=this._curveSetting(key); const next=Math.min(c.max,Math.max(c.min,Math.round((c.value+Number(button.dataset.direction)*c.step)*10000)/10000));this._previewCurve(key,next);}));
+    this.shadowRoot.querySelectorAll("[data-curve-save]").forEach(button=>button.addEventListener("click",()=>this._saveCurve(button.dataset.curveSave)));
     this.shadowRoot.querySelectorAll("[data-schedule-type]").forEach(button => button.addEventListener("click", () => { this._scheduleType = button.dataset.scheduleType; this._render(); }));
     this.shadowRoot.querySelectorAll("[data-schedule-input]").forEach(input => input.addEventListener("input", () => {
       const id = input.dataset.scheduleInput;
@@ -707,4 +906,5 @@ class VitodensCockpitPanel extends HTMLElement {
 if (!customElements.get("vitodens-cockpit-panel")) {
   customElements.define("vitodens-cockpit-panel", VitodensCockpitPanel);
 }
+
 
