@@ -15,6 +15,7 @@ class VitodensCockpitPanel extends HTMLElement {
     this._weekSaving=false;
     this._weekDrag=null;
     this._weekPointer=false;
+    this._weekTool="move";
     this._activePage = "overview";
     this._curveDraft = {};
     this._curvePending = {};
@@ -285,6 +286,119 @@ class VitodensCockpitPanel extends HTMLElement {
     return slots.map((s,i)=>i===slot?{start:s.start+shift,end:s.end+shift}:s);
   }
 
+  _weekModes(type=this._scheduleType) {
+    const temp=key=>{
+      const entity=this._entity(key),raw=entity?.attributes?.temperature;
+      if(!entity||["unknown","unavailable"].includes(entity.state)||raw==null||raw===""||!Number.isFinite(Number(raw)))return "";
+      return " "+Number(raw).toLocaleString("de-DE",{maximumFractionDigits:1})+" °C";
+    };
+    if(type==="heating")return {on:"Komfort"+temp("comfortClimate"),off:"Absenkung"+temp("reducedClimate")};
+    if(type==="hotwater")return {on:"Warmwasser"+temp("dhwClimate"),off:"Keine Freigabe"};
+    return {on:"Zirkulation an",off:"Zirkulation aus"};
+  }
+
+  _weekResizeSlots(index,slot,edge,delta) {
+    const d=this._weekDay(index),slots=d.slots;
+    if(!d.valid||!slots?.[slot]||!["start","end"].includes(edge))return null;
+    const p=slots[slot],lower=slot?slots[slot-1].end:0,upper=slot<slots.length-1?slots[slot+1].start:1430;
+    const change=Math.round(delta/10)*10;
+    const value=edge==="start"?Math.max(lower,Math.min(p.end-10,p.start+change)):Math.max(p.start+10,Math.min(upper,p.end+change));
+    return slots.map((s,i)=>i===slot?{...s,[edge]:value}:s);
+  }
+
+  _weekPaintSlots(index,mode,start,end) {
+    const d=this._weekDay(index);
+    if(!d.valid||!d.slots||!["on","off"].includes(mode)||!Number.isFinite(start)||!Number.isFinite(end))return null;
+    const low=Math.max(0,Math.min(1420,Math.round(Math.min(start,end)/10)*10));
+    const high=Math.max(low+10,Math.min(1430,Math.round(Math.max(start,end)/10)*10));
+    let slots;
+    if(mode==="on"){
+      slots=[];
+      for(const p of [...d.slots,{start:low,end:high}].sort((a,b)=>a.start-b.start)){
+        const last=slots[slots.length-1];
+        if(last&&p.start<=last.end)last.end=Math.max(last.end,p.end);
+        else slots.push({...p});
+      }
+    }else{
+      slots=d.slots.flatMap(p=>{
+        if(p.end<=low||p.start>=high)return [{...p}];
+        const out=[];
+        if(p.start<low)out.push({start:p.start,end:low});
+        if(p.end>high)out.push({start:high,end:p.end});
+        return out;
+      });
+    }
+    return slots.length<=4&&this._validSchedule(this._weekSerialize(slots))?slots:null;
+  }
+
+  _weekPointerRange(anchor,position) {
+    const snap=n=>Math.max(0,Math.min(1430,Math.round(n/10)*10));
+    let start=snap(Math.min(anchor,position)),end=snap(Math.max(anchor,position));
+    if(start===end){start=Math.max(0,Math.min(1420,Math.floor(anchor/10)*10));end=start+10;}
+    return [start,end];
+  }
+
+  _weekPreview(track,drag) {
+    const layer=track.querySelector(".week-preview"),status=track.parentElement.querySelector(".week-row-status");
+    if(!layer)return;
+    const slots=drag.slots;
+    track.classList.toggle("previewing",!!slots);
+    track.classList.toggle("preview-invalid",!slots);
+    layer.innerHTML=slots?slots.map(p=>'<span class="week-preview-slot" style="left:'+p.start/14.4+'%;width:'+(p.end-p.start)/14.4+'%"><span>'+this._weekTime(p.start)+'–'+this._weekTime(p.end)+'</span></span>').join(""):"";
+    if(drag.range)layer.innerHTML+='<span class="week-preview-range '+(drag.mode==="off"?"erase":"")+'" style="left:'+drag.range[0]/14.4+'%;width:'+(drag.range[1]-drag.range[0])/14.4+'%"></span>';
+    if(status)status.textContent=!slots?"Max. 4 Fenster":drag.range?this._weekTime(drag.range[0])+"–"+this._weekTime(drag.range[1]):this._weekTime(slots[drag.slot].start)+"–"+this._weekTime(slots[drag.slot].end);
+  }
+
+  _weekBindTrack(track) {
+    const day=Number(track.dataset.weekTrack),render=()=>this._weekRender();
+    const update=e=>{
+      const drag=this._weekDrag;
+      if(!drag||drag.track!==track||drag.pointer!==e.pointerId)return;
+      const delta=e.clientX-drag.x, moved=drag.moved||Math.abs(delta)>=3;
+      drag.moved=moved;
+      if(drag.mode==="on"||drag.mode==="off"){
+        drag.range=this._weekPointerRange(drag.anchor,drag.anchor+delta*1440/drag.width);
+        drag.slots=this._weekPaintSlots(day,drag.mode,...drag.range);
+      }else if(moved){
+        const minutes=delta*1440/drag.width;
+        drag.slots=drag.edge?this._weekResizeSlots(day,drag.slot,drag.edge,minutes):this._weekDragSlots(day,drag.slot,minutes);
+      }else return;
+      this._weekPreview(track,drag);
+    };
+    track.addEventListener("pointerdown",e=>{
+      if(e.button!==0||e.isPrimary===false||this._weekSaving||this._weekDrag)return;
+      const d=this._weekDay(day);
+      if(!d.valid||d.pending)return;
+      const mode=this._weekTool,block=e.target.closest("[data-week-block]");
+      if(mode==="move"&&!block){this._weekSelect(day);return;}
+      const rect=track.getBoundingClientRect();
+      if(!rect.width)return;
+      const slot=block?Number(block.dataset.weekBlock.split(":")[1]):null;
+      const edge=mode==="move"?e.target.closest("[data-week-edge]")?.dataset.weekEdge:null;
+      const anchor=Math.max(0,Math.min(1430,(e.clientX-rect.left)*1440/rect.width));
+      this._weekDrag={track,day,slot,edge,mode,x:e.clientX,width:rect.width,anchor,pointer:e.pointerId,moved:false,slots:null};
+      e.preventDefault();
+      track.setPointerCapture(e.pointerId);
+      if(mode!=="move")update(e);
+    });
+    track.addEventListener("pointermove",update);
+    track.addEventListener("pointerup",e=>{
+      const drag=this._weekDrag;
+      if(!drag||drag.track!==track||drag.pointer!==e.pointerId)return;
+      update(e);this._weekDrag=null;
+      this._weekSelected=day;this._weekCopyTargets=[];this._weekMessage="";
+      if(drag.slots){const value=this._weekSerialize(drag.slots);if(this._canonicalSchedule(value)!==this._canonicalSchedule(this._weekDay(day).draft))this._weekSetDraft(day,value);}
+      else if(drag.mode!=="move"||drag.moved)this._weekMessage="Nicht übernommen: maximal vier Zeitfenster pro Tag.";
+      render();
+    });
+    const cancel=e=>{
+      if(this._weekDrag?.track!==track||this._weekDrag.pointer!==e.pointerId)return;
+      this._weekDrag=null;render();
+    };
+    track.addEventListener("pointercancel",cancel);
+    track.addEventListener("lostpointercapture",cancel);
+  }
+
   _weekChooseTargets(kind) {
     const selected=this._weekSelected;
     const candidates=kind==="weekdays"?[0,1,2,3,4]:kind==="weekend"?[5,6]:[0,1,2,3,4,5,6];
@@ -360,6 +474,10 @@ class VitodensCockpitPanel extends HTMLElement {
     const dirty=week.filter(day=>day.dirty),invalid=dirty.some(day=>!day.valid),anyPending=week.some(day=>day.pending);
     const locked=busy||!d.available||d.pending;
     const tabs=Object.entries(this._scheduleDefinitions()).map(([key,item])=>'<button data-schedule-type="'+key+'" class="week-tab '+(type===key?"selected":"")+'" aria-pressed="'+(type===key)+'" '+(busy?"disabled":"")+'>'+this._escape(item.label)+'</button>').join("");
+    const modes=this._weekModes(type),tool=this._weekTool;
+    const toolOptions=[["move","Verschieben / Größe", "cursor-move"],["on",modes.on,"pencil"],["off",modes.off,"eraser"]];
+    const tools='<div class="week-tools"><span>Bearbeiten:</span>'+toolOptions.map(([key,label,icon])=>'<button data-week-tool="'+key+'" class="week-tool '+key+(tool===key?" selected":"")+'" aria-pressed="'+(tool===key)+'" '+(busy?"disabled":"")+'>'+this._icon(icon)+this._escape(label)+'</button>').join("")+'</div>';
+    const toolHint=tool==="move"?"Block ziehen · linke oder rechte Kante greifen, um Anfang oder Ende zu ändern.":tool==="on"?"In einer beliebigen Tageszeile ziehen, um aktive Zeiten einzuzeichnen. Überlappungen werden zusammengeführt.":"In einer beliebigen Tageszeile ziehen, um aktive Zeiten zu entfernen oder zu teilen.";
     const hourTicks=[0,6,12,18,24];
     const axis='<div class="week-axis"><span></span><div>'+hourTicks.map(h=>'<span style="left:'+h/24*100+'%">'+String(h).padStart(2,"0")+':00</span>').join("")+'</div><span></span></div>';
     const weekRows=week.map(day=>{
@@ -367,19 +485,19 @@ class VitodensCockpitPanel extends HTMLElement {
       const blocks=(day.slots||[]).map((slot,i)=>{
         if(slot.start>=slot.end||slot.start<0||slot.end>1430)return "";
         const isActive=active&&!day.dirty&&now.minute>=slot.start&&now.minute<slot.end;
-        return '<button class="week-block '+(day.dirty?"draft ":"")+(isActive?"running":"")+'" style="left:'+slot.start/14.4+'%;width:'+(slot.end-slot.start)/14.4+'%" data-week-block="'+day.index+':'+i+'" title="'+this._weekTime(slot.start)+' – '+this._weekTime(slot.end)+'" aria-label="'+days[day.index]+' '+this._weekTime(slot.start)+' bis '+this._weekTime(slot.end)+'" '+(!day.valid||day.pending||busy?"disabled":"")+'><span>'+this._weekTime(slot.start)+'–'+this._weekTime(slot.end)+'</span></button>';
+        return '<button class="week-block '+(day.dirty?"draft ":"")+(isActive?"running":"")+'" style="left:'+slot.start/14.4+'%;width:'+(slot.end-slot.start)/14.4+'%" data-week-block="'+day.index+':'+i+'" title="'+this._weekTime(slot.start)+' – '+this._weekTime(slot.end)+' · Pfeile: verschieben, Alt: Start, Umschalt: Ende" aria-label="'+days[day.index]+' '+this._weekTime(slot.start)+' bis '+this._weekTime(slot.end)+'" '+(!day.valid||day.pending||busy?"disabled":"")+'><span>'+this._weekTime(slot.start)+'–'+this._weekTime(slot.end)+'</span><i class="week-edge start" data-week-edge="start" title="Start verschieben"></i><i class="week-edge end" data-week-edge="end" title="Ende verschieben"></i></button>';
       }).join("");
       const marker=today&&Number.isFinite(now.minute)?'<span class="week-now" style="left:'+now.minute/14.4+'%" title="Jetzt '+this._weekTime(now.minute)+'"></span>':"";
       const failed=day.status.includes("fehlgeschlagen")||day.status.includes("Keine passende");
-      const note=!day.available?"Nicht verfügbar":day.pending?"Warte …":day.dirty?(failed?"Nicht bestätigt":day.valid?"Entwurf":"Ungültig"):active?"Jetzt aktiv":day.slots?.length?day.slots.length+" Fenster":"Aus";
-      return '<div class="week-row '+(today?"today ":"")+(day.index===selected?"chosen":"")+'" data-week-row="'+day.index+'"><button class="week-day" data-week-day="'+day.index+'" aria-pressed="'+(day.index===selected)+'" '+(busy?"disabled":"")+'><span class="week-day-long">'+days[day.index]+'</span><span class="week-day-short">'+days[day.index].slice(0,2)+'</span>'+(today?'<i></i>':'')+'</button><div class="week-track" data-week-track="'+day.index+'">'+blocks+marker+'</div><span class="week-row-status '+(active&&!day.dirty?"week-active":"")+'">'+note+'</span></div>';
+      const note=!day.available?"Nicht verfügbar":day.pending?"Warte …":day.dirty?(failed?"Nicht bestätigt":day.valid?"Entwurf":"Ungültig"):active?"Jetzt aktiv":day.slots?.length?day.slots.length+" Fenster":type==="heating"?"Absenkung":"Keine Freigabe";
+      return '<div class="week-row '+(today?"today ":"")+(day.index===selected?"chosen":"")+'" data-week-row="'+day.index+'"><button class="week-day" data-week-day="'+day.index+'" aria-pressed="'+(day.index===selected)+'" '+(busy?"disabled":"")+'><span class="week-day-long">'+days[day.index]+'</span><span class="week-day-short">'+days[day.index].slice(0,2)+'</span>'+(today?'<i></i>':'')+'</button><div class="week-track tool-'+tool+(day.valid&&!day.pending&&!busy?"":" locked")+'" data-week-track="'+day.index+'" aria-label="'+days[day.index]+' · '+this._escape(modes.off)+'">'+blocks+'<div class="week-preview" aria-hidden="true"></div>'+marker+'</div><span class="week-row-status '+(active&&!day.dirty?"week-active":"")+'">'+note+'</span></div>';
     }).join("");
     const slots=d.slots||[];
     const slotRows=slots.map((p,i)=>'<div class="week-slot"><span class="week-slot-number">'+(i+1)+'</span><label>Von<input type="time" step="600" data-week-time="'+i+':start" data-schedule-input value="'+this._weekTime(p.start)+'" '+(locked?"disabled":"")+'></label><label>Bis<input type="time" step="600" data-week-time="'+i+':end" data-schedule-input value="'+this._weekTime(p.end)+'" '+(locked?"disabled":"")+'></label><button data-week-remove="'+i+'" class="week-remove" aria-label="Zeitfenster '+(i+1)+' entfernen" '+(locked?"disabled":"")+'>'+this._icon("close")+'</button></div>').join("");
     const editor='<section class="panel week-editor"><div class="week-editor-head"><div><h2>'+days[selected]+(selected===now.day?' <span class="week-today-label">Heute</span>':'')+'</h2><p class="week-muted">'+(d.available?"Gespeichert: "+this._escape(this._canonicalSchedule(d.raw)||"Keine Zeitfenster"):"Entität nicht verfügbar")+'</p></div><button data-week-add '+(locked||!d.valid||slots.length>=4?"disabled":"")+'>'+this._icon("plus")+' Zeitfenster</button></div>'+(!d.slots?'<p class="week-muted">Der vorhandene Wert kann nicht als Zeitblöcke angezeigt werden. Bearbeite ihn über die Texteingabe.</p>':slots.length?slotRows:'<div class="week-empty">Keine Zeitfenster</div>')+'<details class="week-text" '+(!d.slots?"open":"")+'><summary>Als Text bearbeiten</summary><input type="text" data-week-raw data-schedule-input value="'+this._escape(d.normalized)+'" placeholder="06:30-13:30 21:00-23:30" '+(locked?"disabled":"")+'><button data-week-raw-apply '+(locked?"disabled":"")+'>In Entwurf übernehmen</button></details>'+(!d.valid&&d.available?'<p class="week-error" role="alert">Ungültige Zeiten: maximal 4 sortierte, nicht überlappende Zeitfenster in 10-Minuten-Schritten; Ende spätestens 23:50.</p>':"")+'<div class="week-editor-actions"><button data-week-reset '+(locked||!d.dirty?"disabled":"")+'>Verwerfen</button><button class="week-primary" data-week-save '+(locked||!d.valid||!d.dirty?"disabled":"")+'>Tag speichern</button></div><p class="week-muted" role="status">'+this._escape(d.status||"")+'</p></section>';
     const targets=week.map(day=>'<button data-week-target="'+day.index+'" aria-pressed="'+this._weekCopyTargets.includes(day.index)+'" class="'+(this._weekCopyTargets.includes(day.index)?"selected":"")+'" '+(day.index===selected||!day.available||day.pending||locked?"disabled":"")+'>'+days[day.index].slice(0,2)+'</button>').join("");
     const copy='<section class="panel week-copy"><h2>Auf andere Tage kopieren</h2><p class="week-muted">Zeitfenster von '+days[selected]+' als Entwurf auf ausgewählte Tage übernehmen.</p><div class="week-presets">'+[["weekdays","Mo–Fr"],["weekend","Sa–So"],["all","Alle Tage"]].map(([key,label])=>'<button data-week-preset="'+key+'" '+(locked?"disabled":"")+'>'+label+'</button>').join("")+'</div><div class="week-targets">'+targets+'</div><button class="week-primary" data-week-copy '+(locked||!d.valid||!this._weekCopyTargets.length?"disabled":"")+'>Ausgewählte Tage übernehmen</button></section>';
-    return '<div class="week-shell"><section class="panel week-overview"><div class="week-header"><div><h2>Wochenprogramm</h2><p class="week-muted">Zeitblöcke auswählen oder horizontal verschieben · 10-Minuten-Raster</p></div><div class="week-tabs">'+tabs+'</div></div>'+axis+weekRows+'<div class="week-legend"><span><i></i>Gespeichert</span><span><i class="draft"></i>Entwurf</span><span><i class="running"></i>Aktuelles Zeitfenster laut Plan</span><span><i class="now"></i>Jetzt · '+this._weekTime(now.minute)+'</span></div><div class="week-footer"><div><strong>'+dirty.length+' '+(dirty.length===1?"Tag geändert":"Tage geändert")+'</strong><p class="week-muted">Änderungen werden erst beim Speichern übertragen.</p></div><button class="week-primary" data-week-save-all '+(!dirty.length||invalid||anyPending||busy?"disabled":"")+'>'+(busy?"Speichere …":"Alle Änderungen speichern")+'</button></div><p class="week-muted" role="status">'+this._escape(this._weekMessage||"")+'</p></section><div class="week-edit-grid">'+editor+copy+'</div></div>';
+    return '<div class="week-shell"><section class="panel week-overview"><div class="week-header"><div><h2>Wochenprogramm</h2><p class="week-muted">Zeitfenster im 10-Minuten-Raster bearbeiten</p></div><div class="week-tabs">'+tabs+'</div></div>'+tools+'<p class="week-muted week-tool-hint">'+toolHint+'</p>'+axis+weekRows+'<div class="week-legend"><span><i></i>'+this._escape(modes.on)+'</span><span><i class="off"></i>'+this._escape(modes.off)+'</span><span><i class="draft"></i>Entwurf</span><span><i class="running"></i>Aktuelles Zeitfenster laut Plan</span><span><i class="now"></i>Jetzt · '+this._weekTime(now.minute)+'</span></div><div class="week-footer"><div><strong>'+dirty.length+' '+(dirty.length===1?"Tag geändert":"Tage geändert")+'</strong><p class="week-muted">Änderungen werden erst beim Speichern übertragen.</p></div><button class="week-primary" data-week-save-all '+(!dirty.length||invalid||anyPending||busy?"disabled":"")+'>'+(busy?"Speichere …":"Alle Änderungen speichern")+'</button></div><p class="week-muted" role="status">'+this._escape(this._weekMessage||"")+'</p></section><div class="week-edit-grid">'+editor+copy+'</div></div>';
   }
 
   _bindWeek() {
@@ -393,7 +511,8 @@ class VitodensCockpitPanel extends HTMLElement {
     },true);
     root.querySelectorAll("[data-schedule-type]").forEach(b=>b.addEventListener("click",()=>{if(this._weekSaving)return;this._scheduleType=b.dataset.scheduleType;this._weekCopyTargets=[];this._weekMessage="";render();}));
     root.querySelectorAll("[data-week-day]").forEach(b=>b.addEventListener("click",()=>this._weekSelect(Number(b.dataset.weekDay))));
-    root.querySelectorAll("[data-week-track]").forEach(track=>track.addEventListener("click",e=>{if(e.target===track&&!this._weekSaving)this._weekSelect(Number(track.dataset.weekTrack));}));
+    root.querySelectorAll("[data-week-tool]").forEach(b=>b.addEventListener("click",()=>{if(this._weekSaving)return;this._weekTool=b.dataset.weekTool;this._weekMessage="";render();}));
+    root.querySelectorAll("[data-week-track]").forEach(track=>this._weekBindTrack(track));
     root.querySelectorAll("[data-week-time]").forEach(input=>input.addEventListener("change",()=>{const [i,field]=input.dataset.weekTime.split(":");this._weekChangeSlot(this._weekSelected,Number(i),field,input.value);render();}));
     root.querySelector("[data-week-add]")?.addEventListener("click",()=>{this._weekAdd(this._weekSelected);render();});
     root.querySelectorAll("[data-week-remove]").forEach(b=>b.addEventListener("click",()=>{this._weekRemove(this._weekSelected,Number(b.dataset.weekRemove));render();}));
@@ -408,30 +527,10 @@ class VitodensCockpitPanel extends HTMLElement {
       const [day,slot]=block.dataset.weekBlock.split(":").map(Number);
       block.addEventListener("keydown",e=>{
         if(e.key==="ArrowLeft"||e.key==="ArrowRight"){
-          e.preventDefault();const slots=this._weekDragSlots(day,slot,e.key==="ArrowLeft"?-10:10);
+          e.preventDefault();const delta=e.key==="ArrowLeft"?-10:10;const slots=e.shiftKey?this._weekResizeSlots(day,slot,"end",delta):e.altKey?this._weekResizeSlots(day,slot,"start",delta):this._weekDragSlots(day,slot,delta);
           if(slots){this._weekSelected=day;this._weekCopyTargets=[];this._weekSetDraft(day,this._weekSerialize(slots));render();root.querySelector('[data-week-block="'+day+':'+slot+'"]')?.focus();}
         }else if(e.key==="Enter"||e.key===" "){e.preventDefault();this._weekSelect(day);}
       });
-      block.addEventListener("pointerdown",e=>{
-        if(e.button!==0||this._weekSaving||block.disabled)return;
-        const width=block.parentElement.getBoundingClientRect().width;
-        if(!width)return;
-        this._weekDrag={day,slot,x:e.clientX,width,pointer:e.pointerId,moved:false};
-        block.setPointerCapture(e.pointerId);
-      });
-      block.addEventListener("pointermove",e=>{
-        const drag=this._weekDrag;if(!drag||drag.pointer!==e.pointerId||drag.day!==day||drag.slot!==slot)return;
-        if(Math.abs(e.clientX-drag.x)<4&&!drag.moved)return;
-        drag.moved=true;const slots=this._weekDragSlots(day,slot,(e.clientX-drag.x)*1440/drag.width);
-        if(!slots)return;drag.slots=slots;const p=slots[slot];block.style.left=p.start/14.4+"%";block.querySelector("span").textContent=this._weekTime(p.start)+"–"+this._weekTime(p.end);
-      });
-      block.addEventListener("pointerup",e=>{
-        const drag=this._weekDrag;if(!drag||drag.pointer!==e.pointerId)return;this._weekDrag=null;
-        if(drag.moved&&drag.slots)this._weekSetDraft(day,this._weekSerialize(drag.slots));
-        this._weekSelect(day);
-      });
-      block.addEventListener("pointercancel",()=>{this._weekDrag=null;render();});
-      block.addEventListener("lostpointercapture",()=>{if(this._weekDrag){this._weekDrag=null;render();}});
       block.addEventListener("click",e=>{if(e.detail===0)this._weekSelect(day);});
     });
   }
@@ -1107,6 +1206,8 @@ class VitodensCockpitPanel extends HTMLElement {
     .curve-svg{display:block;width:100%;height:auto;overflow:visible}.curve-grid line{stroke:var(--line);stroke-width:1}.curve-grid text,.curve-axis{fill:var(--muted);font-family:inherit;font-size:14px}.curve-axis{font-weight:650}.curve-line,.curve-old{fill:none;stroke:var(--brand);stroke-width:3;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}.curve-old{stroke:var(--muted);stroke-dasharray:6 6;stroke-width:2}.curve-marker{fill:#e87945;stroke:var(--surface);stroke-width:2;vector-effect:non-scaling-stroke}
     .curve-empty{min-height:200px;background:var(--soft);border-radius:14px;display:grid;place-items:center;text-align:center;padding:20px;color:var(--muted)}.curve-legend{display:flex;flex-wrap:wrap;gap:8px 14px;justify-content:center;margin:5px 0 14px;font-size:11px;color:var(--muted)}.curve-legend span{display:inline-flex;align-items:center;gap:6px}.curve-legend i{width:20px;height:3px;border-radius:4px;background:var(--brand)}.curve-legend .legend-old{height:0;border-top:2px dashed var(--muted);background:none}.curve-legend .legend-point{width:9px;height:9px;background:#e87945;border-radius:50%}
     .curve-note{font-size:12px;color:var(--muted);line-height:1.5;margin:12px 0 0}.curve-control{padding:15px 0;border-top:1px solid var(--line)}.curve-control-head{display:flex;justify-content:space-between;align-items:start;gap:12px}.curve-control-head strong{font-size:16px}.curve-control-head p{font-size:12px;color:var(--muted);margin:4px 0 12px}.curve-control output{font-size:28px;color:var(--brand);font-weight:750;white-space:nowrap}
+    .week-tools{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:18px}.week-tools>span{font-size:12px;color:var(--muted);margin-right:3px}.week-tool{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;font-size:12px;padding:8px 11px}.week-tool ha-icon{--mdc-icon-size:16px}.week-tool.selected{border-color:var(--brand);background:var(--goodbg);color:var(--brand);box-shadow:inset 0 0 0 1px var(--brand)}.week-tool.on.selected{background:#087f72;color:#fff;border-color:#087f72}.week-tool.off.selected{background:var(--soft);color:var(--ink)}.week-tool-hint{margin:8px 0 0}.week-axis{margin-top:14px}.week-track{touch-action:none;user-select:none}.week-track.locked{touch-action:pan-y}.week-track.tool-on,.week-track.tool-on .week-block{cursor:crosshair}.week-track.tool-off,.week-track.tool-off .week-block{cursor:crosshair}.week-block{touch-action:none}.week-edge{position:absolute;top:0;bottom:0;width:min(15px,34%);border-radius:3px;background:#ffffff28;z-index:1;cursor:ew-resize;touch-action:none;display:flex;align-items:center;justify-content:center}.week-track.tool-move .week-block>span{max-width:70%}.week-edge:after{content:"";width:3px;height:13px;border-left:1px solid #fffd;border-right:1px solid #fffd}.week-edge.start{left:0}.week-edge.end{right:0}.week-track:not(.tool-move) .week-edge{display:none}.week-track.locked .week-edge{display:none}.week-track.tool-move .week-block{padding:0}.week-preview{position:absolute;inset:0;pointer-events:none;z-index:1}.week-track.previewing>.week-block{visibility:hidden}.week-preview-slot{position:absolute;top:3px;bottom:3px;display:flex;align-items:center;justify-content:center;background:#087f72;border:1px dashed #fff9;border-radius:4px;color:#fff;overflow:hidden;font-size:10px;white-space:nowrap}.week-preview-range{position:absolute;inset-block:0;border:1px dashed var(--brand);background:#2ba99933;border-radius:4px}.week-preview-range.erase{background:#64748b35;border-color:var(--muted)}.week-track.preview-invalid .week-preview-range{border-color:var(--bad);background:#d64e4e33}.week-legend i.off{background:var(--soft);border:1px solid var(--line)}.week-block.draft{background:#087f72;border:2px dashed #f8bb65;box-shadow:inset 0 0 0 1px #0002}.week-legend i.draft{background:#087f72;border:1px dashed #f8bb65}
+    @media(max-width:520px){.week-tools{gap:5px;margin-top:12px}.week-tools>span{flex-basis:100%}.week-tool{font-size:11px;padding:7px;min-height:39px}.week-edge{width:min(17px,38%)}.week-preview-slot span{display:none}.week-track.tool-move .week-block{padding:0}}
     .curve-adjust{display:grid;grid-template-columns:40px minmax(0,1fr) 40px;align-items:center;gap:9px}.curve-adjust button{padding:0;font-size:22px;background:var(--soft)}.curve-adjust input{width:100%;min-width:0;accent-color:var(--brand);height:32px;margin:0;cursor:pointer}.curve-bounds{display:flex;justify-content:space-between;margin:0 49px 12px;font-size:11px;color:var(--muted)}.curve-control-foot{display:flex;justify-content:space-between;gap:6px;align-items:center;color:var(--muted);font-size:12px}.curve-control-foot button{background:var(--goodbg);color:var(--brand);font-size:12px}.curve-control-foot button:disabled{opacity:.55}
     @media(max-width:1000px){.curve-layout{grid-template-columns:1fr}}.narrow .curve-layout{grid-template-columns:1fr}
     @media(max-width:520px){.curve-live{grid-template-columns:repeat(2,minmax(0,1fr))}.curve-live .curve-room-target{grid-column:1/-1}.curve-live strong{font-size:19px}.curve-live>div{padding:10px}.curve-control output{font-size:24px}.mode-options{grid-template-columns:1fr}.curve-grid text,.curve-axis{font-size:17px}.curve-legend{justify-content:flex-start}}
@@ -1122,7 +1223,7 @@ class VitodensCockpitPanel extends HTMLElement {
   `; }
 
   _render() {
-    if (!this.shadowRoot || !this._hass || this._weekDrag && !this._forceRender) return;
+    if (!this.shadowRoot || !this._hass || this._weekDrag) return;
     const page = this._activePage || "overview";
     const tabs = {overview:["Übersicht","view-dashboard-outline"],heating:["Heizung","radiator"],curve:["Heizkurve","chart-line"],hotwater:["Warmwasser","water-outline"],diagnostics:["Diagnose","pulse"],schedules:["Zeitpläne","calendar-clock"]};
     const m = (title,key,icon,color,unit,digits) => this._metric(title,key,icon,color,unit,digits);
