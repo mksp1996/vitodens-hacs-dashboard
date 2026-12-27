@@ -1,6 +1,6 @@
 # Vitodens Cockpit
 
-Version 2.7.0 – Home-Assistant-Integration mit eigener Cockpit-Seite.
+Version 2.8.0 – Home-Assistant-Integration mit eigener Cockpit-Seite.
 
 - FRITZ!Box-inspiriertes helles Kacheldesign
 - Live-Daten aus ESPHome/Home Assistant
@@ -8,3 +8,4 @@ Version 2.7.0 – Home-Assistant-Integration mit eigener Cockpit-Seite.
 - Spar- und Partybetrieb sowie Solltemperatursteuerung
 - Abhängigkeiten für HTTP, Frontend und Custom Panel explizit deklariert
 - Mehrere Tage im Wochenprogramm gleichzeitig einzeichnen oder absenken
+- Große Thermostat-Detailansicht mit Temperaturverlauf
