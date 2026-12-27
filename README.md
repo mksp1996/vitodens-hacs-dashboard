@@ -1,17 +1,21 @@
 # Vitodens Cockpit – Home Assistant Integration
 
-**Version 2.9.0** · HACS Integration · eigener Sidebar-Eintrag
+**Version 2.9.1** · HACS Integration · eigener Sidebar-Eintrag
 
 Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Es ist keine Lovelace-Custom-Card und benötigt keine manuelle Dashboard-Ressource.
 
 ## Installation / Update
 
-1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.9.0**.
+1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.9.1**.
 2. Home Assistant vollständig neu starten.
 3. Falls das Panel weiterhin leer bleibt: Browser hart neu laden (Strg+F5) bzw. App vollständig schließen und erneut öffnen.
 4. Einstellungen → Geräte & Dienste → Vitodens Cockpit prüfen, ob die Integration geladen ist.
 
 Bei einer Neuinstallation: HACS → Integrationen → ⋮ → Benutzerdefinierte Repositories. URL `https://github.com/mksp1996/vitodens-hacs-dashboard`, Kategorie **Integration**.
+
+## Neu in 2.9.1
+
+Die große Statuskarte in der Übersicht zeigt bei aktivem Brenner einen orangefarbenen Hintergrund mit warmen Akzenten. Im Leerlauf, bei unbekanntem Brennerstatus oder getrennter Optolink-Verbindung bleibt die Karte türkis.
 
 ## Neu in 2.9.0
 
