@@ -20,6 +20,7 @@ class VitodensCockpitPanel extends HTMLElement {
     this._scrollRenderQueued=false;
     this._historyRenderQueued=false;
     this._weekTool="move";
+    this._weekTouchMulti=false;
     this._activePage = "overview";
     this._curveDraft = {};
     this._curvePending = {};
@@ -404,24 +405,29 @@ class VitodensCockpitPanel extends HTMLElement {
     track.classList.toggle("preview-invalid",!slots);
     layer.innerHTML=slots?slots.map(p=>'<span class="week-preview-slot" style="left:'+p.start/14.4+'%;width:'+(p.end-p.start)/14.4+'%"><span>'+this._weekTime(p.start)+'–'+this._weekTime(p.end)+'</span></span>').join(""):"";
     if(drag.range)layer.innerHTML+='<span class="week-preview-range '+(drag.mode==="off"?"erase":"")+'" style="left:'+drag.range[0]/14.4+'%;width:'+(drag.range[1]-drag.range[0])/14.4+'%"></span>';
-    if(status)status.textContent=!slots?"Max. 4 Fenster":drag.range?this._weekTime(drag.range[0])+"–"+this._weekTime(drag.range[1]):this._weekTime(slots[drag.slot].start)+"–"+this._weekTime(slots[drag.slot].end);
+    if(status)status.textContent=!slots?(drag.error||"Max. 4 Fenster"):drag.range?this._weekTime(drag.range[0])+"–"+this._weekTime(drag.range[1]):this._weekTime(slots[drag.slot].start)+"–"+this._weekTime(slots[drag.slot].end);
   }
 
   _weekBindTrack(track) {
     const day=Number(track.dataset.weekTrack),render=()=>this._weekRender();
-    const status=track.parentElement.querySelector(".week-row-status");
-    const clear=drag=>{
-      track.classList.toggle("previewing",false);
-      track.classList.toggle("preview-invalid",false);
-      const layer=track.querySelector(".week-preview");if(layer)layer.innerHTML="";
-      if(status)status.textContent=drag.status;
+    const clear=(row,oldStatus)=>{
+      row.classList.toggle("previewing",false);
+      row.classList.toggle("preview-invalid",false);
+      const layer=row.querySelector(".week-preview");if(layer)layer.innerHTML="";
+      const label=row.parentElement.querySelector(".week-row-status");
+      if(label)label.textContent=oldStatus;
+    };
+    const clearAll=drag=>{
+      for(const row of drag.previewed)clear(row,drag.statuses.get(row));
+      drag.previewed.clear();
     };
     const update=(e,finish=false)=>{
       const drag=this._weekDrag;
       if(!drag||drag.track!==track||drag.pointer!==e.pointerId)return;
       const delta=e.clientX-drag.x,dy=(e.clientY??drag.y)-drag.y;
-      // Native vertical panning is allowed. Only horizontal touch motion edits a time range.
-      if(drag.touch&&!drag.horizontal){
+      // Ordinary touch gestures retain native vertical scrolling. The explicit
+      // multi-day touch drawing option reserves panning only within the tracks.
+      if(drag.touch&&!drag.multi&&!drag.horizontal){
         if(Math.abs(dy)>=5&&Math.abs(dy)>Math.abs(delta)){drag.vertical=true;return;}
         if(drag.vertical)return;
         if(Math.abs(delta)>=7&&Math.abs(delta)>Math.abs(dy))drag.horizontal=true;
@@ -432,12 +438,36 @@ class VitodensCockpitPanel extends HTMLElement {
       const moved=drag.moved||Math.abs(delta)>=3;drag.moved=moved;
       if(drag.mode==="on"||drag.mode==="off"){
         drag.range=this._weekPointerRange(drag.anchor,drag.anchor+delta*1440/drag.width);
-        drag.slots=this._weekPaintSlots(day,drag.mode,...drag.range);
+        let last=day;
+        if(drag.multi&&Number.isFinite(e.clientY)){
+          let distance=Infinity;
+          for(const row of drag.rows){
+            const rect=row.getBoundingClientRect();
+            if(!Number.isFinite(rect.top)||!Number.isFinite(rect.bottom))continue;
+            const d=Math.abs(e.clientY-(rect.top+rect.bottom)/2);
+            if(d<distance){distance=d;last=Number(row.dataset.weekTrack);}
+          }
+        }
+        const low=Math.min(day,last),high=Math.max(day,last);
+        drag.results=[];
+        const next=new Set();
+        for(const row of drag.rows){
+          const i=Number(row.dataset.weekTrack);
+          if(i<low||i>high)continue;
+          const current=this._weekDay(i);
+          const locked=!current.available||!current.valid||current.pending||this._weekSaving;
+          const slots=locked?null:this._weekPaintSlots(i,drag.mode,...drag.range);
+          const error=locked?"Nicht bearbeitbar":!slots?"Max. 4 Fenster":"";
+          drag.results.push({i,slots,error});next.add(row);
+          this._weekPreview(row,{mode:drag.mode,range:drag.range,slots,error});
+        }
+        for(const row of drag.previewed)if(!next.has(row))clear(row,drag.statuses.get(row));
+        drag.previewed=next;
       }else if(moved&&drag.slot!==null){
         const minutes=delta*1440/drag.width;
         drag.slots=drag.edge?this._weekResizeSlots(day,drag.slot,drag.edge,minutes):this._weekDragSlots(day,drag.slot,minutes);
-      }else return;
-      this._weekPreview(track,drag);
+        drag.previewed.add(track);this._weekPreview(track,drag);
+      }
     };
     track.addEventListener("pointerdown",e=>{
       if(e.button!==0||e.isPrimary===false||this._weekSaving||this._weekDrag)return;
@@ -449,26 +479,41 @@ class VitodensCockpitPanel extends HTMLElement {
       const slot=block?Number(block.dataset.weekBlock.split(":")[1]):null;
       const edge=mode==="move"?e.target.closest("[data-week-edge]")?.dataset.weekEdge:null;
       const anchor=Math.max(0,Math.min(1430,(e.clientX-rect.left)*1440/rect.width));
-      this._weekDrag={track,day,slot,edge,mode,x:e.clientX,y:e.clientY??0,width:rect.width,anchor,pointer:e.pointerId,touch:e.pointerType==="touch",moved:false,slots:null,status:status?.textContent||""};
-      if(e.pointerType!=="touch")e.preventDefault();
+      const touch=e.pointerType==="touch",multi=mode!=="move"&&(!touch||this._weekTouchMulti);
+      const rows=multi?[...this.shadowRoot.querySelectorAll("[data-week-track]")]:[track];
+      if(!rows.includes(track))rows.push(track);
+      const statuses=new Map(rows.map(row=>[row,row.parentElement.querySelector(".week-row-status")?.textContent||""]));
+      this._weekDrag={track,day,slot,edge,mode,x:e.clientX,y:e.clientY??0,width:rect.width,anchor,pointer:e.pointerId,touch,multi,rows,statuses,previewed:new Set(),moved:false,slots:null,results:[]};
+      if(!touch||multi)e.preventDefault();
       track.setPointerCapture(e.pointerId);
-      if(mode!=="move"&&e.pointerType!=="touch")update(e);
+      if(mode!=="move"&&(!touch||multi))update(e);
     });
     track.addEventListener("pointermove",e=>update(e));
     track.addEventListener("pointerup",e=>{
       const drag=this._weekDrag;
       if(!drag||drag.track!==track||drag.pointer!==e.pointerId)return;
       update(e,true);this._weekDrag=null;
-      if(drag.vertical){clear(drag);return;}
+      if(drag.vertical){clearAll(drag);return;}
       this._weekSelected=day;this._weekCopyTargets=[];this._weekMessage="";
-      if(drag.slots){const value=this._weekSerialize(drag.slots);if(this._canonicalSchedule(value)!==this._canonicalSchedule(this._weekDay(day).draft))this._weekSetDraft(day,value);}
-      else if(drag.mode!=="move")this._weekMessage="Nicht übernommen: maximal vier Zeitfenster pro Tag.";
-      render();
+      if(drag.mode!=="move"){
+        const invalid=drag.results.find(r=>!r.slots);
+        if(invalid||!drag.results.length){
+          this._weekMessage=invalid?.error==="Nicht bearbeitbar"?"Nicht übernommen: "+this._weekDays()[invalid.i]+" ist nicht bearbeitbar.":"Nicht übernommen: maximal vier Zeitfenster pro Tag.";
+        }else{
+          let count=0;
+          for(const result of drag.results){
+            const value=this._weekSerialize(result.slots);
+            if(this._canonicalSchedule(value)!==this._canonicalSchedule(this._weekDay(result.i).draft)&&this._weekSetDraft(result.i,value))count++;
+          }
+          if(drag.results.length>1)this._weekMessage=count+" von "+drag.results.length+" Tagen geändert. Entwürfe noch nicht gespeichert.";
+        }
+      }else if(drag.slots){const value=this._weekSerialize(drag.slots);if(this._canonicalSchedule(value)!==this._canonicalSchedule(this._weekDay(day).draft))this._weekSetDraft(day,value);}
+      clearAll(drag);render();
     });
     const cancel=e=>{
       const drag=this._weekDrag;
       if(drag?.track!==track||drag.pointer!==e.pointerId)return;
-      this._weekDrag=null;clear(drag);
+      this._weekDrag=null;clearAll(drag);
       // Do not rebuild the touched DOM when the browser takes over vertical scrolling.
       if(!drag.touch)render();
     };
@@ -554,7 +599,9 @@ class VitodensCockpitPanel extends HTMLElement {
     const modes=this._weekModes(type),tool=this._weekTool;
     const toolOptions=[["move","Verschieben / Größe", "cursor-move"],["on",modes.on,"pencil"],["off",modes.off,"eraser"]];
     const tools='<div class="week-tools"><span>Bearbeiten:</span>'+toolOptions.map(([key,label,icon])=>'<button data-week-tool="'+key+'" class="week-tool '+key+(tool===key?" selected":"")+'" aria-pressed="'+(tool===key)+'" '+(busy?"disabled":"")+'>'+this._icon(icon)+this._escape(label)+'</button>').join("")+'</div>';
-    const toolHint=tool==="move"?"Block ziehen · linke oder rechte Kante greifen, um Anfang oder Ende zu ändern.":tool==="on"?"In einer beliebigen Tageszeile ziehen, um aktive Zeiten einzuzeichnen. Überlappungen werden zusammengeführt.":"In einer beliebigen Tageszeile ziehen, um aktive Zeiten zu entfernen oder zu teilen.";
+    const toolHint=tool==="move"?"Block ziehen · linke oder rechte Kante greifen, um Anfang oder Ende zu ändern.":tool==="on"?"Horizontal oder diagonal über mehrere Tageszeilen ziehen, um aktive Zeiten einzuzeichnen. Überlappungen werden zusammengeführt.":"Horizontal oder diagonal über mehrere Tageszeilen ziehen, um aktive Zeiten zu entfernen oder zu teilen.";
+    const multiTouch=tool!=="move"&&this._weekTouchMulti;
+    const multiControl=tool!=="move"?'<div class="week-touch-option"><button data-week-touch-multi aria-pressed="'+multiTouch+'" class="week-tool '+(multiTouch?"selected":"")+'" '+(busy?"disabled":"")+'>Mehrere Tage zeichnen (Touch)</button><span class="week-muted">'+(multiTouch?"Aktiv: außerhalb der Zeitbalken scrollen.":"Aktivieren für vertikales Zeichnen auf Touchscreens.")+'</span></div>':"";
     const hourTicks=[0,6,12,18,24];
     const axis='<div class="week-axis"><span></span><div>'+hourTicks.map(h=>'<span style="left:'+h/24*100+'%">'+String(h).padStart(2,"0")+':00</span>').join("")+'</div><span></span></div>';
     const weekRows=week.map(day=>{
@@ -567,14 +614,14 @@ class VitodensCockpitPanel extends HTMLElement {
       const marker=today&&Number.isFinite(now.minute)?'<span class="week-now" style="left:'+now.minute/14.4+'%" title="Jetzt '+this._weekTime(now.minute)+'"></span>':"";
       const failed=day.status.includes("fehlgeschlagen")||day.status.includes("Keine passende");
       const note=!day.available?"Nicht verfügbar":day.pending?"Warte …":day.dirty?(failed?"Nicht bestätigt":day.valid?"Entwurf":"Ungültig"):active?"Jetzt aktiv":day.slots?.length?day.slots.length+" Fenster":type==="heating"?"Absenkung":"Keine Freigabe";
-      return '<div class="week-row '+(today?"today ":"")+(day.index===selected?"chosen":"")+'" data-week-row="'+day.index+'"><button class="week-day" data-week-day="'+day.index+'" aria-pressed="'+(day.index===selected)+'" '+(busy?"disabled":"")+'><span class="week-day-long">'+days[day.index]+'</span><span class="week-day-short">'+days[day.index].slice(0,2)+'</span>'+(today?'<i></i>':'')+'</button><div class="week-track tool-'+tool+(day.valid&&!day.pending&&!busy?"":" locked")+'" data-week-track="'+day.index+'" aria-label="'+days[day.index]+' · '+this._escape(modes.off)+'">'+blocks+'<div class="week-preview" aria-hidden="true"></div>'+marker+'</div><span class="week-row-status '+(active&&!day.dirty?"week-active":"")+'">'+note+'</span></div>';
+      return '<div class="week-row '+(today?"today ":"")+(day.index===selected?"chosen":"")+'" data-week-row="'+day.index+'"><button class="week-day" data-week-day="'+day.index+'" aria-pressed="'+(day.index===selected)+'" '+(busy?"disabled":"")+'><span class="week-day-long">'+days[day.index]+'</span><span class="week-day-short">'+days[day.index].slice(0,2)+'</span>'+(today?'<i></i>':'')+'</button><div class="week-track tool-'+tool+(multiTouch?" multi-touch":"")+(day.valid&&!day.pending&&!busy?"":" locked")+'" data-week-track="'+day.index+'" aria-label="'+days[day.index]+' · '+this._escape(modes.off)+'">'+blocks+'<div class="week-preview" aria-hidden="true"></div>'+marker+'</div><span class="week-row-status '+(active&&!day.dirty?"week-active":"")+'">'+note+'</span></div>';
     }).join("");
     const slots=d.slots||[];
     const slotRows=slots.map((p,i)=>'<div class="week-slot"><span class="week-slot-number">'+(i+1)+'</span><label>Von<input type="time" step="600" data-week-time="'+i+':start" data-schedule-input value="'+this._weekTime(p.start)+'" '+(locked?"disabled":"")+'></label><label>Bis<input type="time" step="600" data-week-time="'+i+':end" data-schedule-input value="'+this._weekTime(p.end)+'" '+(locked?"disabled":"")+'></label><button data-week-remove="'+i+'" class="week-remove" aria-label="Zeitfenster '+(i+1)+' entfernen" '+(locked?"disabled":"")+'>'+this._icon("close")+'</button></div>').join("");
     const editor='<section class="panel week-editor"><div class="week-editor-head"><div><h2>'+days[selected]+(selected===now.day?' <span class="week-today-label">Heute</span>':'')+'</h2><p class="week-muted">'+(d.available?"Gespeichert: "+this._escape(this._canonicalSchedule(d.raw)||"Keine Zeitfenster"):"Entität nicht verfügbar")+'</p></div><button data-week-add '+(locked||!d.valid||slots.length>=4?"disabled":"")+'>'+this._icon("plus")+' Zeitfenster</button></div>'+(!d.slots?'<p class="week-muted">Der vorhandene Wert kann nicht als Zeitblöcke angezeigt werden. Bearbeite ihn über die Texteingabe.</p>':slots.length?slotRows:'<div class="week-empty">Keine Zeitfenster</div>')+'<details class="week-text" '+(!d.slots?"open":"")+'><summary>Als Text bearbeiten</summary><input type="text" data-week-raw data-schedule-input value="'+this._escape(d.normalized)+'" placeholder="06:30-13:30 21:00-23:30" '+(locked?"disabled":"")+'><button data-week-raw-apply '+(locked?"disabled":"")+'>In Entwurf übernehmen</button></details>'+(!d.valid&&d.available?'<p class="week-error" role="alert">Ungültige Zeiten: maximal 4 sortierte, nicht überlappende Zeitfenster in 10-Minuten-Schritten; Ende spätestens 23:50.</p>':"")+'<div class="week-editor-actions"><button data-week-reset '+(locked||!d.dirty?"disabled":"")+'>Verwerfen</button><button class="week-primary" data-week-save '+(locked||!d.valid||!d.dirty?"disabled":"")+'>Tag speichern</button></div><p class="week-muted" role="status">'+this._escape(d.status||"")+'</p></section>';
     const targets=week.map(day=>'<button data-week-target="'+day.index+'" aria-pressed="'+this._weekCopyTargets.includes(day.index)+'" class="'+(this._weekCopyTargets.includes(day.index)?"selected":"")+'" '+(day.index===selected||!day.available||day.pending||locked?"disabled":"")+'>'+days[day.index].slice(0,2)+'</button>').join("");
     const copy='<section class="panel week-copy"><h2>Auf andere Tage kopieren</h2><p class="week-muted">Zeitfenster von '+days[selected]+' als Entwurf auf ausgewählte Tage übernehmen.</p><div class="week-presets">'+[["weekdays","Mo–Fr"],["weekend","Sa–So"],["all","Alle Tage"]].map(([key,label])=>'<button data-week-preset="'+key+'" '+(locked?"disabled":"")+'>'+label+'</button>').join("")+'</div><div class="week-targets">'+targets+'</div><button class="week-primary" data-week-copy '+(locked||!d.valid||!this._weekCopyTargets.length?"disabled":"")+'>Ausgewählte Tage übernehmen</button></section>';
-    return '<div class="week-shell"><section class="panel week-overview"><div class="week-header"><div><h2>Wochenprogramm</h2><p class="week-muted">Zeitfenster im 10-Minuten-Raster bearbeiten</p></div><div class="week-tabs">'+tabs+'</div></div>'+tools+'<p class="week-muted week-tool-hint">'+toolHint+'</p>'+axis+weekRows+'<div class="week-legend"><span><i></i>'+this._escape(modes.on)+'</span><span><i class="off"></i>'+this._escape(modes.off)+'</span><span><i class="draft"></i>Entwurf</span><span><i class="running"></i>Aktuelles Zeitfenster laut Plan</span><span><i class="now"></i>Jetzt · '+this._weekTime(now.minute)+'</span></div><div class="week-footer"><div><strong>'+dirty.length+' '+(dirty.length===1?"Tag geändert":"Tage geändert")+'</strong><p class="week-muted">Änderungen werden erst beim Speichern übertragen.</p></div><button class="week-primary" data-week-save-all '+(!dirty.length||invalid||anyPending||busy?"disabled":"")+'>'+(busy?"Speichere …":"Alle Änderungen speichern")+'</button></div><p class="week-muted" role="status">'+this._escape(this._weekMessage||"")+'</p></section><div class="week-edit-grid">'+editor+copy+'</div></div>';
+    return '<div class="week-shell"><section class="panel week-overview"><div class="week-header"><div><h2>Wochenprogramm</h2><p class="week-muted">Zeitfenster im 10-Minuten-Raster bearbeiten</p></div><div class="week-tabs">'+tabs+'</div></div>'+tools+'<p class="week-muted week-tool-hint">'+toolHint+'</p>'+multiControl+axis+weekRows+'<div class="week-legend"><span><i></i>'+this._escape(modes.on)+'</span><span><i class="off"></i>'+this._escape(modes.off)+'</span><span><i class="draft"></i>Entwurf</span><span><i class="running"></i>Aktuelles Zeitfenster laut Plan</span><span><i class="now"></i>Jetzt · '+this._weekTime(now.minute)+'</span></div><div class="week-footer"><div><strong>'+dirty.length+' '+(dirty.length===1?"Tag geändert":"Tage geändert")+'</strong><p class="week-muted">Änderungen werden erst beim Speichern übertragen.</p></div><button class="week-primary" data-week-save-all '+(!dirty.length||invalid||anyPending||busy?"disabled":"")+'>'+(busy?"Speichere …":"Alle Änderungen speichern")+'</button></div><p class="week-muted" role="status">'+this._escape(this._weekMessage||"")+'</p></section><div class="week-edit-grid">'+editor+copy+'</div></div>';
   }
 
   _bindWeek() {
@@ -583,6 +630,7 @@ class VitodensCockpitPanel extends HTMLElement {
     root.querySelectorAll("[data-schedule-type]").forEach(b=>b.addEventListener("click",()=>{if(this._weekSaving)return;this._scheduleType=b.dataset.scheduleType;this._weekCopyTargets=[];this._weekMessage="";render();}));
     root.querySelectorAll("[data-week-day]").forEach(b=>b.addEventListener("click",()=>this._weekSelect(Number(b.dataset.weekDay))));
     root.querySelectorAll("[data-week-tool]").forEach(b=>b.addEventListener("click",()=>{if(this._weekSaving)return;this._weekTool=b.dataset.weekTool;this._weekMessage="";render();}));
+    root.querySelector("[data-week-touch-multi]")?.addEventListener("click",()=>{if(this._weekSaving)return;this._weekTouchMulti=!this._weekTouchMulti;render();});
     root.querySelectorAll("[data-week-track]").forEach(track=>this._weekBindTrack(track));
     root.querySelectorAll("[data-week-time]").forEach(input=>input.addEventListener("change",()=>{const [i,field]=input.dataset.weekTime.split(":");this._weekChangeSlot(this._weekSelected,Number(i),field,input.value);render();}));
     root.querySelector("[data-week-add]")?.addEventListener("click",()=>{this._weekAdd(this._weekSelected);render();});
@@ -1549,6 +1597,7 @@ class VitodensCockpitPanel extends HTMLElement {
     .curve-empty{min-height:200px;background:var(--soft);border-radius:14px;display:grid;place-items:center;text-align:center;padding:20px;color:var(--muted)}.curve-legend{display:flex;flex-wrap:wrap;gap:8px 14px;justify-content:center;margin:5px 0 14px;font-size:11px;color:var(--muted)}.curve-legend span{display:inline-flex;align-items:center;gap:6px}.curve-legend i{width:20px;height:3px;border-radius:4px;background:var(--brand)}.curve-legend .legend-old{height:0;border-top:2px dashed var(--muted);background:none}.curve-legend .legend-point{width:9px;height:9px;background:#e87945;border-radius:50%}
     .curve-note{font-size:12px;color:var(--muted);line-height:1.5;margin:12px 0 0}.curve-control{padding:15px 0;border-top:1px solid var(--line)}.curve-control-head{display:flex;justify-content:space-between;align-items:start;gap:12px}.curve-control-head strong{font-size:16px}.curve-control-head p{font-size:12px;color:var(--muted);margin:4px 0 12px}.curve-control output{font-size:28px;color:var(--brand);font-weight:750;white-space:nowrap}
     .week-tools{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:18px}.week-tools>span{font-size:12px;color:var(--muted);margin-right:3px}.week-tool{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;font-size:12px;padding:8px 11px}.week-tool ha-icon{--mdc-icon-size:16px}.week-tool.selected{border-color:var(--brand);background:var(--goodbg);color:var(--brand);box-shadow:inset 0 0 0 1px var(--brand)}.week-tool.on.selected{background:#087f72;color:#fff;border-color:#087f72}.week-tool.off.selected{background:var(--soft);color:var(--ink)}.week-tool-hint{margin:8px 0 0}.week-axis{margin-top:14px}.week-track{touch-action:pan-y pinch-zoom;user-select:none}.week-track.locked{touch-action:pan-y}.week-track.tool-on,.week-track.tool-on .week-block{cursor:crosshair}.week-track.tool-off,.week-track.tool-off .week-block{cursor:crosshair}.week-block{touch-action:pan-y pinch-zoom}.week-edge{position:absolute;top:0;bottom:0;width:min(15px,34%);border-radius:3px;background:#ffffff28;z-index:1;cursor:ew-resize;touch-action:pan-y pinch-zoom;display:flex;align-items:center;justify-content:center}.week-track.tool-move .week-block>span{max-width:70%}.week-edge:after{content:"";width:3px;height:13px;border-left:1px solid #fffd;border-right:1px solid #fffd}.week-edge.start{left:0}.week-edge.end{right:0}.week-track:not(.tool-move) .week-edge{display:none}.week-track.locked .week-edge{display:none}.week-track.tool-move .week-block{padding:0}.week-preview{position:absolute;inset:0;pointer-events:none;z-index:1}.week-track.previewing>.week-block{visibility:hidden}.week-preview-slot{position:absolute;top:3px;bottom:3px;display:flex;align-items:center;justify-content:center;background:#087f72;border:1px dashed #fff9;border-radius:4px;color:#fff;overflow:hidden;font-size:10px;white-space:nowrap}.week-preview-range{position:absolute;inset-block:0;border:1px dashed var(--brand);background:#2ba99933;border-radius:4px}.week-preview-range.erase{background:#64748b35;border-color:var(--muted)}.week-track.preview-invalid .week-preview-range{border-color:var(--bad);background:#d64e4e33}.week-legend i.off{background:var(--soft);border:1px solid var(--line)}.week-block.draft{background:#087f72;border:2px dashed #f8bb65;box-shadow:inset 0 0 0 1px #0002}.week-legend i.draft{background:#087f72;border:1px dashed #f8bb65}
+    .week-touch-option{display:none;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}.week-track.multi-touch:not(.locked),.week-track.multi-touch:not(.locked) .week-block{touch-action:pinch-zoom}@media(any-pointer:coarse){.week-touch-option{display:flex}}
     @media(max-width:520px){.week-tools{gap:5px;margin-top:12px}.week-tools>span{flex-basis:100%}.week-tool{font-size:11px;padding:7px;min-height:39px}.week-edge{width:min(17px,38%)}.week-preview-slot span{display:none}.week-track.tool-move .week-block{padding:0}}
     .curve-adjust{display:grid;grid-template-columns:40px minmax(0,1fr) 40px;align-items:center;gap:9px}.curve-adjust button{padding:0;font-size:22px;background:var(--soft)}.curve-adjust input{touch-action:pan-y pinch-zoom;width:100%;min-width:0;accent-color:var(--brand);height:32px;margin:0;cursor:pointer}.curve-bounds{display:flex;justify-content:space-between;margin:0 49px 12px;font-size:11px;color:var(--muted)}.curve-control-foot{display:flex;justify-content:space-between;gap:6px;align-items:center;color:var(--muted);font-size:12px}.curve-control-foot button{background:var(--goodbg);color:var(--brand);font-size:12px}.curve-control-foot button:disabled{opacity:.55}
     @media(max-width:1000px){.curve-layout{grid-template-columns:1fr}}.narrow .curve-layout{grid-template-columns:1fr}
@@ -1609,7 +1658,7 @@ class VitodensCockpitPanel extends HTMLElement {
     const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
-    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.6.1</footer></div>';
+    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.7.0</footer></div>';
     const main=this.shadowRoot.querySelector("main.page");
     if(main){main.className=pageClass;main.innerHTML=markup;}
     else this.shadowRoot.innerHTML='<style>'+this._styles()+'</style><main class="'+pageClass+'">'+markup+'</main>';
