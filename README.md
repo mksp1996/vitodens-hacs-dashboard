@@ -1,17 +1,21 @@
 # Vitodens Cockpit – Home Assistant Integration
 
-**Version 2.8.0** · HACS Integration · eigener Sidebar-Eintrag
+**Version 2.9.0** · HACS Integration · eigener Sidebar-Eintrag
 
 Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Es ist keine Lovelace-Custom-Card und benötigt keine manuelle Dashboard-Ressource.
 
 ## Installation / Update
 
-1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.8.0**.
+1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.9.0**.
 2. Home Assistant vollständig neu starten.
 3. Falls das Panel weiterhin leer bleibt: Browser hart neu laden (Strg+F5) bzw. App vollständig schließen und erneut öffnen.
 4. Einstellungen → Geräte & Dienste → Vitodens Cockpit prüfen, ob die Integration geladen ist.
 
 Bei einer Neuinstallation: HACS → Integrationen → ⋮ → Benutzerdefinierte Repositories. URL `https://github.com/mksp1996/vitodens-hacs-dashboard`, Kategorie **Integration**.
+
+## Neu in 2.9.0
+
+Die Seite „Anlage“ zeigt statt des Funktionsschemas eine Geräteabbildung mit den bisherigen Live-Messwerten und Verläufen. Die Regelungskennung wird automatisch ausgewertet (z. B. `0x20CB / VScotHO1`). Sie identifiziert oft nur die Reglerfamilie, nicht das exakte Heizgerät. Bei unsicherer Zuordnung kann das Gerätebild im Cockpit manuell gewählt werden; diese Wahl bleibt lokal im jeweiligen Browser gespeichert. Die drei eingebetteten Geräteabbildungen sind KI-generierte Beispiele für Wandgerät, Kompaktgerät und Standkessel, keine Herstellerfotos. Es werden keine Bilder aus dem Internet nachgeladen.
 
 ## Neu in 2.8.0
 
