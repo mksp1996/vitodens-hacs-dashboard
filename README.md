@@ -1,30 +1,21 @@
 # Vitodens Cockpit – Home Assistant Integration
 
-**Version 2.6.0** · HACS Integration · zwei feste Sidebar-Einträge
+**Version 2.6.1** · HACS Integration · eigener Sidebar-Eintrag
 
-Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite und einer separaten Wochenprogramm-Seite in der Seitenleiste. Es ist keine Lovelace-Custom-Card und benötigt keine manuelle Dashboard-Ressource.
+Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Es ist keine Lovelace-Custom-Card und benötigt keine manuelle Dashboard-Ressource.
 
 ## Installation / Update
 
-1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.6.0**.
+1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.6.1**.
 2. Home Assistant vollständig neu starten.
 3. Falls das Panel weiterhin leer bleibt: Browser hart neu laden (Strg+F5) bzw. App vollständig schließen und erneut öffnen.
 4. Einstellungen → Geräte & Dienste → Vitodens Cockpit prüfen, ob die Integration geladen ist.
 
 Bei einer Neuinstallation: HACS → Integrationen → ⋮ → Benutzerdefinierte Repositories. URL `https://github.com/mksp1996/vitodens-hacs-dashboard`, Kategorie **Integration**.
 
-## Festes Dashboard „Vitodens Wochenprogramm“ (2.6.0)
+## Korrektur in 2.6.1
 
-Nach dem Neustart erscheint **Vitodens Wochenprogramm** zusätzlich zum vorhandenen **Vitodens Cockpit** in der Home-Assistant-Seitenleiste. Das Wochenprogramm öffnet direkt unter `/vitodens-wochenprogramm`, ohne Lovelace-YAML oder manuelles Anlegen eines Dashboards.
-
-- Heizung, Warmwasser und Zirkulation in getrennten Reitern.
-- Sieben Tageszeilen auf einer 24-Stunden-Achse, mit aktuellem Zeitmarker und aktivem Zeitfenster laut Plan.
-- Zeitfenster zeichnen, löschen, verschieben und an den Kanten in 10-Minuten-Schritten ändern; alternativ genaue Uhrzeiten eingeben und Tage kopieren.
-- Änderungen bleiben bis zum Speichern Entwürfe. Der Editor meldet erst nach passender Rücklesung der vorhandenen ESPHome-Textentität eine Bestätigung.
-- Helles Design und Dark Mode automatisch passend zum aktiven Home-Assistant-Theme, skalierbar für Mobilgeräte.
-- Das bestehende Cockpit und dessen Zeitpläne bleiben erhalten. Nicht gespeicherte Entwürfe sind pro geöffneter Ansicht lokal und werden nicht zwischen Ansichten übertragen.
-
-Die Seite nutzt dieselben Zeitplan-Entitäten wie der vorhandene Editor. Fehlende oder nicht verfügbare Entitäten werden angezeigt und nicht beschrieben.
+Diese Version stellt den Funktionsumfang von 2.5.1 wieder her. Der in 2.6.0 versehentlich hinzugefügte separate Wochenprogramm-Seitenleisten-Eintrag entfällt. Die Zeitpläne im ursprünglichen Cockpit bleiben erhalten. Nach dem Update Home Assistant vollständig neu starten.
 
 ## Was wurde in 1.1.1 korrigiert?
 
