@@ -1606,6 +1606,7 @@ class VitodensCockpitPanel extends HTMLElement {
     if (previous && previous.matches && previous.matches("[data-schedule-input], [data-curve-input], [data-thermo-mode]") && !this._forceRender) return;
     this._scrollRenderQueued=false;
     const samePage=this._renderedPage===page,scrollTop=samePage?(this.scrollTop||0):0;
+    const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
     const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.5.0</footer></div>';
@@ -1659,6 +1660,12 @@ class VitodensCockpitPanel extends HTMLElement {
       });
     });
     this._bindThermostats();
+    // Preserve keyboard focus when live updates replace the dial's DOM node.
+    if(dialKey&&!this._activeHistory){
+      const dial=[...this.shadowRoot.querySelectorAll('[data-thermo-dial][role="slider"]')]
+        .find(el=>el.dataset.thermoDial===dialKey);
+      dial?.focus({preventScroll:true});
+    }
   }
 }
 if (!customElements.get("vitodens-cockpit-panel")) {
