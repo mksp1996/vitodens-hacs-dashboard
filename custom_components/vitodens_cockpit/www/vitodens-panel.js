@@ -1696,7 +1696,11 @@ class VitodensCockpitPanel extends HTMLElement {
     .nav button.active{background:var(--goodbg);color:var(--brand);font-weight:750}.nav button:hover{background:var(--soft)}
     .titlebar{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:17px}.titlebar h1{font-size:clamp(25px,3vw,34px);letter-spacing:-1.1px;margin:0;font-weight:750}.titlebar>span{font-size:12px;color:var(--muted);text-align:right}
     .hero{border-radius:23px;background:linear-gradient(112deg,#123c40,#14695e);color:#eafaf4;padding:clamp(21px,3vw,34px);display:grid;grid-template-columns:1.55fr 1fr;gap:24px;align-items:center;margin-bottom:18px;box-shadow:0 8px 26px #12594d22}
-    .hero.burner-active{background:radial-gradient(ellipse at 82% 45%,#e9782638,transparent 65%),linear-gradient(112deg,#713818,#984019);color:#fff7ed;box-shadow:0 8px 26px #e8794533}
+    .hero{position:relative;isolation:isolate;transition:color 900ms ease-in-out,box-shadow 900ms ease-in-out}
+    .hero::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:-1;background:radial-gradient(ellipse at 82% 45%,#e9782638,transparent 65%),linear-gradient(112deg,#713818,#984019);opacity:0;transition:opacity 900ms ease-in-out}
+    .hero.burner-active::before{opacity:1}.hero.burner-active{color:#fff7ed;box-shadow:0 8px 26px #e8794533}
+    .hero-kicker,.hero p,.hero-reading>span{transition:color 900ms ease-in-out}.hero-meter span{transition:background-color 900ms ease-in-out}.hero-chip:not(.fault){transition:background-color 900ms ease-in-out,border-color 900ms ease-in-out}
+    @media(prefers-reduced-motion:reduce){.hero,.hero::before,.hero-kicker,.hero p,.hero-reading>span,.hero-meter span,.hero-chip{transition:none}}
     .hero.burner-active .hero-kicker,.hero.burner-active p,.hero.burner-active .hero-reading>span{color:#ffe2c7}.hero.burner-active .hero-meter span{background:#ffb86e}.hero.burner-active .hero-chip:not(.fault){background:#fff1df24;border-color:#fff1df40}
     .hero-kicker{display:flex;gap:7px;align-items:center;color:#b9dfd4;font-size:13px;font-weight:600}.hero h2{font-size:clamp(25px,3vw,39px);line-height:1.12;letter-spacing:-1px;margin:13px 0 6px;overflow-wrap:anywhere}.hero p{margin:0 0 15px;color:#c1e6db}.hero-chip{display:inline-flex;align-items:center;gap:7px;background:#ffffff20;border:1px solid #ffffff25;border-radius:30px;font-size:12px;padding:7px 10px}.hero-chip.fault{background:#a53f36;color:#fff4f1}.hero-reading{border-left:1px solid #ffffff33;padding-left:28px;min-width:0}.hero-reading>span{color:#c1e6db;font-size:13px}.hero-reading strong{display:block;font-size:clamp(38px,5vw,62px);font-weight:650;letter-spacing:-2px;white-space:nowrap;margin:5px 0}.hero-reading small{font-size:19px;letter-spacing:0;font-weight:450}.hero-meter{height:6px;border-radius:20px;background:#ffffff25;max-width:220px;overflow:hidden}.hero-meter span{display:block;height:100%;background:#a1e6c6;border-radius:20px}
     .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px;margin-bottom:18px}.metric{display:flex;flex-direction:column;align-items:stretch;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:19px;min-width:0;padding:16px;box-shadow:var(--shadow);overflow:hidden;min-height:144px}.metric:hover{box-shadow:0 5px 20px #163c4e18}.metric-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:11px}.metric-icon{display:grid;place-items:center;width:39px;height:39px;border-radius:13px;background:color-mix(in srgb,var(--accent) 15%,var(--surface));color:var(--accent)}.chart-icon{color:var(--muted)}.chart-icon ha-icon{--mdc-icon-size:17px}.metric-label{color:var(--muted);font-size:12px;font-weight:600;overflow-wrap:anywhere}.metric-value{font-size:clamp(24px,3vw,35px);font-weight:700;letter-spacing:-1.1px;line-height:1.4;white-space:nowrap}.metric-value small{font-size:12px;letter-spacing:0;color:var(--muted);font-weight:500}.spark{height:23px;width:100%;display:block;margin-top:3px}.spark:empty{display:none}
@@ -1742,6 +1746,32 @@ class VitodensCockpitPanel extends HTMLElement {
     .narrow .nav button{flex:0 0 auto}
   `; }
 
+  _updateOverviewMarkup(main, markup) {
+    // Keep the hero and its colored elements connected across live HA updates.
+    // Replacing them would restart or cancel the CSS crossfade on every update.
+    const shell=main.querySelector?.(".shell"),hero=shell?.querySelector(".hero");
+    if(!hero||hero.parentElement!==shell||!main.ownerDocument){main.innerHTML=markup;return;}
+    const template=main.ownerDocument.createElement("template");
+    template.innerHTML=markup;
+    const nextShell=template.content.firstElementChild,nextHero=nextShell?.querySelector(".hero");
+    if(!nextHero||nextHero.parentElement!==nextShell){main.innerHTML=markup;return;}
+    const selectors=["h2","p",".hero-chip",".hero-reading strong",".hero-meter span"];
+    const pairs=selectors.map(selector=>[hero.querySelector(selector),nextHero.querySelector(selector)]);
+    if(pairs.some(pair=>!pair[0]||!pair[1])){main.innerHTML=markup;return;}
+    for(const [current,next] of pairs){
+      if(current.innerHTML!==next.innerHTML)current.innerHTML=next.innerHTML;
+      if(current.className!==next.className)current.className=next.className;
+      if(current.style.cssText!==next.style.cssText)current.style.cssText=next.style.cssText;
+    }
+    if(hero.className!==nextHero.className)hero.className=nextHero.className;
+    for(const child of [...shell.childNodes])if(child!==hero)child.remove();
+    let before=true;
+    for(const child of [...nextShell.childNodes]){
+      if(child===nextHero){before=false;continue;}
+      if(before)shell.insertBefore(child,hero);else shell.appendChild(child);
+    }
+  }
+
   _render() {
     if (!this.shadowRoot || !this._hass) return;
     if(this._activeHistory?.thermoKey){this._scrollRenderQueued=true;this._refreshThermoDetail(this._forceRender);return;}
@@ -1781,9 +1811,9 @@ class VitodensCockpitPanel extends HTMLElement {
     const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
-    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.9.1</footer></div>';
+    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.9.2</footer></div>';
     const main=this.shadowRoot.querySelector("main.page");
-    if(main){main.className=pageClass;main.innerHTML=markup;}
+    if(main){main.className=pageClass;if(samePage&&page==="overview")this._updateOverviewMarkup(main,markup);else main.innerHTML=markup;}
     else this.shadowRoot.innerHTML='<style>'+this._styles()+'</style><main class="'+pageClass+'">'+markup+'</main>';
     this._renderedPage=page;
     this.scrollTop=scrollTop;
