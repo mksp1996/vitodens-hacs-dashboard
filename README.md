@@ -1,17 +1,21 @@
 # Vitodens Cockpit – Home Assistant Integration
 
-**Version 2.7.0** · HACS Integration · eigener Sidebar-Eintrag
+**Version 2.8.0** · HACS Integration · eigener Sidebar-Eintrag
 
 Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Es ist keine Lovelace-Custom-Card und benötigt keine manuelle Dashboard-Ressource.
 
 ## Installation / Update
 
-1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.7.0**.
+1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.8.0**.
 2. Home Assistant vollständig neu starten.
 3. Falls das Panel weiterhin leer bleibt: Browser hart neu laden (Strg+F5) bzw. App vollständig schließen und erneut öffnen.
 4. Einstellungen → Geräte & Dienste → Vitodens Cockpit prüfen, ob die Integration geladen ist.
 
 Bei einer Neuinstallation: HACS → Integrationen → ⋮ → Benutzerdefinierte Repositories. URL `https://github.com/mksp1996/vitodens-hacs-dashboard`, Kategorie **Integration**.
+
+## Neu in 2.8.0
+
+Klick auf die Mitte oder den Kopf eines Thermostats öffnet die große, bedienbare Detailansicht mit Temperaturverlauf. Der Ring und die Plus-/Minus-Tasten funktionieren weiterhin unmittelbar. Die 24-Stunden-Ansicht zeigt aufgezeichnete Ist- und Sollwerte, soweit vorhanden. 7 und 30 Tage verwenden ausschließlich stündliche Langzeitstatistiken der zugeordneten Isttemperatur-Sensoren. Komfort- und Absenkthermostate haben einen Sollwertverlauf in der 24-Stunden-Ansicht. Fehlende Verlaufsdaten werden nicht ergänzt.
 
 ## Neu in 2.7.0
 
