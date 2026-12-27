@@ -1,17 +1,21 @@
 # Vitodens Cockpit – Home Assistant Integration
 
-**Version 2.6.1** · HACS Integration · eigener Sidebar-Eintrag
+**Version 2.7.0** · HACS Integration · eigener Sidebar-Eintrag
 
 Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Es ist keine Lovelace-Custom-Card und benötigt keine manuelle Dashboard-Ressource.
 
 ## Installation / Update
 
-1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.6.1**.
+1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.7.0**.
 2. Home Assistant vollständig neu starten.
 3. Falls das Panel weiterhin leer bleibt: Browser hart neu laden (Strg+F5) bzw. App vollständig schließen und erneut öffnen.
 4. Einstellungen → Geräte & Dienste → Vitodens Cockpit prüfen, ob die Integration geladen ist.
 
 Bei einer Neuinstallation: HACS → Integrationen → ⋮ → Benutzerdefinierte Repositories. URL `https://github.com/mksp1996/vitodens-hacs-dashboard`, Kategorie **Integration**.
+
+## Neu in 2.7.0
+
+Im Wochenprogramm lassen sich Zeitbereiche im Einzeichnungsmodus über mehrere Tageszeilen hinweg horizontal, vertikal und diagonal markieren. Das gilt für Heizung, Warmwasser und Zirkulation. Auf Touchscreens dazu „Mehrere Tage zeichnen (Touch)“ aktivieren. Außerhalb der Zeitbalken kann weiterhin normal gescrollt werden. Die Vorschau wird erst beim Loslassen zum Entwurf; übertragen wird erst über „Alle Änderungen speichern“. Bei einem nicht bearbeitbaren Tag oder mehr als vier Zeitfenstern pro Tag wird die gesamte Auswahl abgelehnt.
 
 ## Korrektur in 2.6.1
 
