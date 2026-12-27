@@ -19,6 +19,7 @@ class VitodensCockpitPanel extends HTMLElement {
     this._scrollSettling=false;
     this._scrollRenderQueued=false;
     this._historyRenderQueued=false;
+    this._thermoDetailQueued=false;
     this._weekTool="move";
     this._weekTouchMulti=false;
     this._activePage = "overview";
@@ -78,6 +79,7 @@ class VitodensCockpitPanel extends HTMLElement {
       this._scrollSettling=false;
       if(this._scrollBusy()||this._weekDrag||this._thermoDrag)return;
       if(this._historyRenderQueued&&this._activeHistory)this._renderHistoryModal();
+      if(this._thermoDetailQueued&&this._activeHistory?.thermoKey)this._refreshThermoDetail();
       if(this._scrollRenderQueued&&!this._activeHistory)this._render();
     },220);
   }
@@ -88,6 +90,7 @@ class VitodensCockpitPanel extends HTMLElement {
     this._reconcileControls();
     this._thermoReconcile();
     this._weekReconcile();
+    if(this._activeHistory?.thermoKey){this._scrollRenderQueued=true;this._refreshThermoDetail();return;}
     if(this._weekDrag||this._thermoDrag||this._scrollBusy()||this._activeHistory){this._scrollRenderQueued=true;return;}
     const active = this.shadowRoot && this.shadowRoot.activeElement;
     if (active?.matches?.("[data-curve-input]")) { this._updateCurveLive(); return; }
@@ -807,6 +810,67 @@ class VitodensCockpitPanel extends HTMLElement {
     await this._loadHistory(active);
   }
 
+  async _openThermoDetail(key) {
+    const titles={roomClimate:"Hauptthermostat",dhwClimate:"Warmwasser",comfortClimate:"Komforttemperatur",reducedClimate:"Absenkung"};
+    if(!titles[key]||this._activeHistory||this._thermoDrag)return;
+    const sensorKey=key==="roomClimate"?"room":key==="dhwClimate"?"dhw":null;
+    const sensor=sensorKey&&this._entity(sensorKey),unit=this._thermoSetting(key).unit;
+    const historyKey=sensor&&(!sensor.attributes?.unit_of_measurement||sensor.attributes.unit_of_measurement===unit)?sensorKey:key;
+    const active={key:historyKey,thermoKey:key,title:titles[key],color:"#478ed9",range:"24h",data:[],targetData:[],loading:true,error:""};
+    this._activeHistory=active;this._renderHistoryModal();await this._loadHistory(active);
+  }
+
+  _thermoHistoryRows(rows,bounds,attribute=null) {
+    const ordered=(Array.isArray(rows)?rows:[]).map(row=>({row,at:this._historyTimestamp(attribute?(row.last_updated||row.last_changed):(row.last_changed||row.last_updated))})).filter(p=>Number.isFinite(p.at)&&p.at<=bounds.end).sort((a,b)=>a.at-b.at);
+    const points=[];let gap=false;
+    for(const {row,at:stamp} of ordered){
+      const at=Math.max(bounds.start,stamp),value=["unknown","unavailable"].includes(row.state)?null:attribute?this._historyNumeric(row.attributes?.[attribute]):this._historyNumeric(row.state);
+      if(value===null){if(attribute==="temperature"&&points.length&&!gap)points[points.length-1].endAt=at;gap=true;continue;}
+      if(attribute==="temperature"&&points.length&&!gap&&points[points.length-1].value===value)continue;
+      points.push({at,value,min:value,max:value,breakBefore:gap});gap=false;
+    }
+    if(attribute==="temperature"&&points.length&&!gap)points[points.length-1].endAt=bounds.end;
+    return points;
+  }
+
+  async _loadThermoRawHistory(active) {
+    const bounds=this._historyBounds(active.range);
+    Object.assign(active,bounds,{data:[],targetData:[],metric:"raw",loading:true,error:"",targetNote:""});
+    const climateId=this._resolvedId(active.thermoKey),sensorId=active.key!==active.thermoKey?this._resolvedId(active.key):null;
+    const isMeasured=["roomClimate","dhwClimate"].includes(active.thermoKey);
+    this._renderHistoryModal();
+    const get=async(id,attributes)=>{
+      if(!id)return [];
+      const path="history/period/"+encodeURIComponent(new Date(bounds.start).toISOString())+"?filter_entity_id="+encodeURIComponent(id)+"&end_time="+encodeURIComponent(new Date(bounds.end).toISOString())+(attributes?"":"&minimal_response&no_attributes");
+      const r=await this._hass.callApi("GET",path);return Array.isArray(r?.[0])?r[0]:[];
+    };
+    const [climate,sensor]=await Promise.allSettled([get(climateId,true),get(sensorId,false)]);
+    if(this._activeHistory!==active)return;
+    const climateRows=climate.status==="fulfilled"?climate.value:[],sensorRows=sensor.status==="fulfilled"?sensor.value:[];
+    active.targetData=this._thermoHistoryRows(climateRows,bounds,"temperature");
+    active.data=isMeasured?this._thermoHistoryRows(sensorRows,bounds):[];
+    if(isMeasured&&!active.data.length)active.data=this._thermoHistoryRows(climateRows,bounds,"current_temperature");
+    active.loading=false;
+    if(!active.data.length&&!active.targetData.length)active.error="Keine aufgezeichneten Temperaturwerte für diesen Zeitraum vorhanden. Prüfe Home Assistant Recorder.";
+    else if(!active.targetData.length)active.targetNote="Kein Sollwertverlauf in Recorder vorhanden.";
+    else if(isMeasured&&!active.data.length)active.targetNote="Kein Isttemperaturverlauf in Recorder vorhanden.";
+    this._renderHistoryModal();
+  }
+
+  _refreshThermoDetail(force=false) {
+    const active=this._activeHistory;if(!active?.thermoKey)return;
+    const holder=this.shadowRoot.querySelector(".thermo-detail-holder");if(!holder)return;
+    if(this._thermoDrag||this._scrollBusy()||(!force&&this.shadowRoot.activeElement?.matches?.("[data-thermo-mode]"))){this._thermoDetailQueued=true;return;}
+    this._thermoDetailQueued=false;
+    const markup=this._climate(active.thermoKey,active.title,true);
+    if(holder._thermoMarkup===markup)return;
+    const prev=this.shadowRoot.activeElement;
+    const selector=prev?.dataset?.thermoDial?'[data-thermo-dial][role="slider"]':prev?.dataset?.thermoStep?'[data-thermo-step][data-direction="'+(prev.dataset.direction==="-1"?"-1":"1")+'"]':null;
+    const focused=prev&&holder.contains(prev);
+    holder.innerHTML=markup;holder._thermoMarkup=markup;this._bindThermostats(holder);
+    if(focused&&selector)holder.querySelector(selector)?.focus({preventScroll:true});
+  }
+
   _historyBounds(range) {
     const longTerm=range==="7d"||range==="30d";
     // The hour just starting has no finalized long-term statistic yet.
@@ -833,6 +897,11 @@ class VitodensCockpitPanel extends HTMLElement {
   }
 
   async _loadHistory(active) {
+    if(active.thermoKey&&active.range==="24h")return this._loadThermoRawHistory(active);
+    if(active.thermoKey&&active.key===active.thermoKey){
+      Object.assign(active,this._historyBounds(active.range),{data:[],targetData:[],metric:"",loading:false,error:"Für dieses Thermostat gibt es keine zugeordnete Temperatur-Statistikentität. Sollwertverlauf: 24 Stunden."});this._renderHistoryModal();return;
+    }
+    if(active.thermoKey){active.targetData=[];active.targetNote="Sollwertverlauf nur bei 24 Stunden; hier ausschließlich Langzeitstatistik der Isttemperatur.";}
     const entityId=this._resolvedId(active.key), bounds=this._historyBounds(active.range);
     Object.assign(active,bounds,{data:[],metric:"",loading:true,error:""});
     if(!entityId){
@@ -901,11 +970,11 @@ class VitodensCockpitPanel extends HTMLElement {
   }
 
   _historyChart(active,unit) {
-    const data=active.data||[];
-    if(!data.length)return '<div class="history-empty">Keine Messpunkte vorhanden.</div>';
+    const data=active.data||[],targets=active.targetData||[];
+    if(!data.length&&!targets.length)return '<div class="history-empty">Keine Messpunkte vorhanden.</div>';
     const mobile=this._narrow||typeof window!=="undefined"&&window.innerWidth<650;
     const W=mobile?350:650,H=mobile?240:290,L=mobile?57:66,R=mobile?20:25,T=23,B=49,PW=W-L-R,PH=H-T-B;
-    const {min,max}=this._historyExtrema(data), {lo,hi,ticks,digits}=this._historyTicks(min,max);
+    const {min,max}=this._historyExtrema([...data,...targets]), {lo,hi,ticks,digits}=this._historyTicks(min,max);
     const start=active.start,end=active.end;
     const x=t=>L+Math.max(0,Math.min(1,(t-start)/Math.max(1,end-start)))*PW;
     const y=v=>T+(hi-v)/(hi-lo)*PH;
@@ -930,7 +999,7 @@ class VitodensCockpitPanel extends HTMLElement {
     }
     let path="",previous=null;
     for(const p of points){
-      const gap=previous&&active.longTerm&&p.at-previous.at>5400000;
+      const gap=p.breakBefore||previous&&active.longTerm&&p.at-previous.at>5400000;
       path+=(!previous||gap?"M":"L")+x(p.at).toFixed(2)+" "+y(p.value).toFixed(2)+" ";previous=p;
     }
     // A shaded interval shows the recorded hourly extremes, not raw history.
@@ -949,45 +1018,53 @@ class VitodensCockpitPanel extends HTMLElement {
       if(!isolated&&points.length>180)return "";
       return '<circle class="history-point'+(isolated?' visible':'')+'" cx="'+x(p.at)+'" cy="'+y(p.value)+'" r="'+(isolated?3:5)+'"><title>'+this._escape(this._historyFormatDate(p.at,active.range,true))+' · '+p.value.toLocaleString("de-DE",{maximumFractionDigits:3})+' '+unit+'</title></circle>';
     }).join("");
-    return '<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Messwertverlauf mit Werteskala und Zeitachse"><g class="history-grid">'+grid+'</g><text class="history-axis" x="'+L+'" y="12">'+(unit||"Wert")+'</text><text class="history-axis" x="'+(L+PW/2)+'" y="'+(H-9)+'" text-anchor="middle">'+(active.range==="24h"?"Uhrzeit":"Datum")+'</text>'+bands+'<path class="history-series" d="'+path.trim()+'"/>'+dots+'</svg>';
+    let targetPath="",lastTarget=null;
+    for(const p of targets){targetPath+=lastTarget&&!p.breakBefore?" H"+x(p.at).toFixed(2)+" V"+y(p.value).toFixed(2):" M"+x(p.at).toFixed(2)+" "+y(p.value).toFixed(2);if(Number.isFinite(p.endAt))targetPath+=" H"+x(p.endAt).toFixed(2);lastTarget=p;}
+    const targetLine=targets.length?'<path class="history-target" d="'+targetPath+'"/>'+targets.map((p,i)=>targets.length<=180||i===0||i===targets.length-1?'<circle class="history-target-point" cx="'+x(p.at)+'" cy="'+y(p.value)+'" r="3"><title>'+this._escape(this._historyFormatDate(p.at,active.range,true))+' · Soll '+p.value.toLocaleString("de-DE",{maximumFractionDigits:2})+' '+unit+'</title></circle>':"").join(""):"";
+    return '<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Messwertverlauf mit Werteskala und Zeitachse"><g class="history-grid">'+grid+'</g><text class="history-axis" x="'+L+'" y="12">'+(unit||"Wert")+'</text><text class="history-axis" x="'+(L+PW/2)+'" y="'+(H-9)+'" text-anchor="middle">'+(active.range==="24h"?"Uhrzeit":"Datum")+'</text>'+bands+'<path class="history-series" d="'+path.trim()+'"/>'+dots+targetLine+'</svg>';
   }
 
 
   _renderHistoryModal() {
     if (!this._activeHistory || !this.shadowRoot) return;
-    const previousDialog=this.shadowRoot.querySelector(".history-dialog");
-    if(previousDialog&&this._scrollBusy()){this._historyRenderQueued=true;return;}
+    const previousDialog=this.shadowRoot.querySelector(".history-dialog"),previousFocus=this.shadowRoot.activeElement;
+    if(previousDialog&&(this._scrollBusy()||this._thermoDrag)){this._historyRenderQueued=true;return;}
     this._historyRenderQueued=false;
     const historyScroll=previousDialog?.scrollTop||0;
     const active = this._activeHistory;
     const {key, title, color, range} = active;
-    const entity = this._entity(key);
-    const data = active.data || [];
+    const entity = this._entity(active.thermoKey||key);
+    const actualData=active.data||[], targetData=active.targetData||[], data=actualData.length?actualData:targetData;
     const current=data.length?data[data.length-1].value:NaN;
-    const unit=this._escape(this._unit(key,({power:"%",pump:"%",internalSpeed:"%",starts:"",runtime:"h",volume:"l/h"})[key]??"°C"));
+    const unit=this._escape(active.thermoKey?this._thermoSetting(active.thermoKey).unit:this._unit(key,({power:"%",pump:"%",internalSpeed:"%",starts:"",runtime:"h",volume:"l/h"})[key]??"°C"));
     const fmt=v=>Number(v).toLocaleString("de-DE",{maximumFractionDigits:2});
     const {min,max}=this._historyExtrema(data);
     const longTerm=range!=="24h", mean=longTerm&&active.metric==="mean";
     const source=longTerm?"LANGZEITSTATISTIKEN · STUNDENWERTE":"HOME ASSISTANT · RECORDER";
-    const valueLabel=longTerm?(mean?"Letzter Stundenmittelwert":"Letzter Stundenwert"):"Letzter Messwert";
+    const valueLabel=active.thermoKey&&!actualData.length&&targetData.length?"Letzter Sollwert":longTerm?(mean?"Letzter Stundenmittelwert":"Letzter Stundenwert"):"Letzter Messwert";
     const countLabel=longTerm?"Stundenwerte":"Messpunkte";
     const backdrop=document.createElement("div");
     backdrop.className="history-backdrop"+(this._isDark()?" dark":"");
     const chart=active.loading?'<div class="history-empty">Lade '+(longTerm?'Langzeitstatistiken':'Sensorverlauf')+' aus Home Assistant …</div>':active.error?'<div class="history-empty">'+this._escape(active.error)+'</div>':this._historyChart(active,unit);
     const legend=mean&&data.length?'<div class="history-legend"><span><i></i>Stundenmittelwert</span><span><i class="band"></i>Stunden-Minimum bis -Maximum</span></div>':"";
     const foot=longTerm?'Ausschließlich stündliche Langzeitstatistiken aus Home Assistant Recorder. Keine Rohdaten oder 5-Minuten-Statistiken.':'Rohwerte aus dem Home Assistant Recorder · Zeitachse in der konfigurierten Zeitzone.';
-    backdrop.innerHTML='<section class="history-dialog" role="dialog" aria-modal="true"><header class="history-head"><div><div class="history-kicker">'+source+'</div><h2>'+this._escape(title)+'</h2><div class="history-sub">'+(entity?this._escape(entity.attributes.friendly_name||this._resolvedId(key)):"Entität nicht verfügbar")+'</div></div><button class="history-close" aria-label="Schließen">×</button></header><div class="history-range">'+[["24h","24 Stunden"],["7d","7 Tage"],["30d","30 Tage"]].map(([id,label])=>'<button data-range="'+id+'" class="'+(range===id?"selected":"")+'">'+label+'</button>').join("")+'</div><div class="history-current"><div><span class="history-value-label">'+valueLabel+'</span><strong>'+(Number.isFinite(current)?fmt(current):"—")+' <small>'+unit+'</small></strong></div><span>'+(active.loading?"Verlauf wird geladen …":data.length+" "+countLabel)+'</span></div><div class="history-chart" style="--history-accent:'+color+'">'+chart+legend+'</div><div class="history-stats"><div><span>MINIMUM</span><strong>'+(data.length?fmt(min)+" "+unit:"—")+'</strong></div><div><span>MAXIMUM</span><strong>'+(data.length?fmt(max)+" "+unit:"—")+'</strong></div><div><span>'+countLabel.toUpperCase()+'</span><strong>'+data.length+'</strong></div></div><footer class="history-foot">'+foot+'</footer></section>';
+    const detail=active.thermoKey?'<div class="thermo-detail-holder">'+this._climate(active.thermoKey,title,true)+'</div><h3 class="thermo-history-title">Temperaturverlauf</h3>':"";
+    const thermoLegend=active.thermoKey&&!longTerm?'<div class="history-legend">'+(actualData.length?'<span><i></i>Isttemperatur</span>':"")+(targetData.length?'<span><i class="target"></i>Solltemperatur</span>':"")+'</div>':"";
+    const note=active.targetNote?'<p class="history-sub thermo-history-note">'+this._escape(active.targetNote)+'</p>':"";
+    backdrop.innerHTML='<section class="history-dialog'+(active.thermoKey?' thermostat-dialog':'')+'" role="dialog" aria-modal="true" aria-label="'+this._escape(title)+'"><header class="history-head"><div><div class="history-kicker">'+source+'</div><h2>'+this._escape(title)+'</h2><div class="history-sub">'+(entity?this._escape(entity.attributes.friendly_name||this._resolvedId(active.thermoKey||key)):"Entität nicht verfügbar")+'</div></div><button class="history-close" aria-label="Schließen">×</button></header>'+detail+'<div class="history-range">'+[["24h","24 Stunden"],["7d","7 Tage"],["30d","30 Tage"]].map(([id,label])=>'<button data-range="'+id+'" class="'+(range===id?"selected":"")+'">'+label+'</button>').join("")+'</div><div class="history-current"><div><span class="history-value-label">'+valueLabel+'</span><strong>'+(Number.isFinite(current)?fmt(current):"—")+' <small>'+unit+'</small></strong></div><span>'+(active.loading?"Verlauf wird geladen …":data.length+" "+countLabel)+'</span></div><div class="history-chart" style="--history-accent:'+color+'">'+chart+legend+thermoLegend+'</div>'+note+'<div class="history-stats"><div><span>MINIMUM</span><strong>'+(data.length?fmt(min)+" "+unit:"—")+'</strong></div><div><span>MAXIMUM</span><strong>'+(data.length?fmt(max)+" "+unit:"—")+'</strong></div><div><span>'+countLabel.toUpperCase()+'</span><strong>'+data.length+'</strong></div></div><footer class="history-foot">'+foot+'</footer></section>';
     const close = () => {
       this._activeHistory = null;
       if(this._historyKeyHandler) document.removeEventListener("keydown",this._historyKeyHandler);
-      backdrop.remove();this._historyRenderQueued=false;this._render();
+      backdrop.remove();this._historyRenderQueued=false;this._thermoDetailQueued=false;
+      const main=this.shadowRoot.querySelector("main.page");if(main)main.inert=false;
+      if(active.thermoKey)this._thermoReturnFocus=active.thermoKey;this._render();
     };
     backdrop.addEventListener("click", event => { if (event.target === backdrop) close(); });
     backdrop.querySelector(".history-close").addEventListener("click", close);
     backdrop.querySelectorAll("[data-range]").forEach(button => {
       button.addEventListener("click", () => {
         if (button.dataset.range === active.range) return;
-        const next={...active,range:button.dataset.range,data:[],metric:"",error:"",loading:true};
+        const next={...active,range:button.dataset.range,data:[],targetData:[],targetNote:"",metric:"",error:"",loading:true};
         this._activeHistory=next;
         this._loadHistory(next);
       });
@@ -1003,8 +1080,12 @@ class VitodensCockpitPanel extends HTMLElement {
     document.addEventListener("keydown", onKey);
     this.shadowRoot.querySelectorAll(".history-backdrop").forEach(node => node.remove());
     this.shadowRoot.appendChild(backdrop);
+    if(active.thermoKey){const main=this.shadowRoot.querySelector("main.page");if(main)main.inert=true;}
+    if(active.thermoKey){const holder=backdrop.querySelector(".thermo-detail-holder");holder._thermoMarkup=this._climate(active.thermoKey,title,true);this._bindThermostats(holder);this._thermoDetailQueued=false;}
     const dialog=backdrop.querySelector(".history-dialog");if(dialog)dialog.scrollTop=historyScroll;
-    if(!previousDialog)backdrop.querySelector(".history-close").focus({preventScroll:true});
+    if(!previousDialog||previousFocus?.matches?.(".history-close"))backdrop.querySelector(".history-close").focus({preventScroll:true});
+    else if(previousFocus?.dataset?.range)backdrop.querySelector('[data-range="'+range+'"]')?.focus({preventScroll:true});
+    else if(active.thermoKey&&previousFocus?.dataset?.thermoDial)backdrop.querySelector('[data-thermo-dial][role="slider"]')?.focus({preventScroll:true});
   }
   _spark(key, color) {
     const values = (this._history[key] || []).map(p=>p.value);
@@ -1118,7 +1199,7 @@ class VitodensCockpitPanel extends HTMLElement {
     return '<svg viewBox="0 0 220 188" aria-hidden="true" class="thermo-svg"><path class="thermo-track" d="'+this._thermoArc(135)+'"/><path class="thermo-fill" data-thermo-arc d="'+this._thermoArc(angle)+'" '+(!c.usable||angle===-135?'visibility="hidden"':"")+'/>'+Array.from({length:7},(_,i)=>{const a=-135+i*45,o=this._thermoPoint(a),r=a*Math.PI/180,x=110+94*Math.sin(r),y=99-94*Math.cos(r);return '<line class="thermo-tick" x1="'+o.x+'" y1="'+o.y+'" x2="'+x+'" y2="'+y+'"/>';}).join("")+(actual?'<circle class="thermo-actual-dot" cx="'+actual.x+'" cy="'+actual.y+'" r="4.3"/>':"")+'<circle data-thermo-knob class="thermo-knob" cx="'+target.x+'" cy="'+target.y+'" r="8" '+(!c.usable?'visibility="hidden"':"")+'/><circle data-thermo-knob-hit class="thermo-knob-hit" cx="'+target.x+'" cy="'+target.y+'" r="15" '+(c.locked?'visibility="hidden"':"")+'/>'+ (c.usable?'<text x="45" y="175" class="thermo-limit" text-anchor="middle">'+this._thermoFormat(c.min)+'°</text><text x="175" y="175" class="thermo-limit" text-anchor="middle">'+this._thermoFormat(c.max)+'°</text>':"")+'</svg>';
   }
 
-  _climate(key,title) {
+  _climate(key,title,detail=false) {
     const c=this._thermoSetting(key),value=c.pending?.value??c.target;
     const color=key==="dhwClimate"?"water":key==="reducedClimate"?"reduced":key==="comfortClimate"?"comfort":"room";
     const status=c.pending?"Warte auf Rückmeldung":this._thermoStatus(c);
@@ -1131,7 +1212,9 @@ class VitodensCockpitPanel extends HTMLElement {
       if(options.length)mode='<label class="thermo-mode"><span>Betriebsart</span><select data-thermo-mode aria-label="Heizungsbetriebsart" '+(this._modePending||this._thermoRoomBusy()?"disabled":"")+'>'+(!selected?'<option value="" selected disabled>Modus nicht bestätigt</option>':"")+options.map(p=>'<option value="'+this._escape(p)+'" '+(p===selected?"selected":"")+'>'+this._escape(this._modeLabel(p))+'</option>').join("")+'</select></label>';
     }
     const sliderAttr=c.usable?' role="slider" tabindex="'+(c.locked?"-1":"0")+'" aria-label="'+label+'" aria-valuemin="'+c.min+'" aria-valuemax="'+c.max+'" aria-valuenow="'+value+'" aria-valuetext="'+this._escape(this._thermoFormat(value)+" "+c.unit)+'" aria-disabled="'+c.locked+'"':"";
-    return '<article class="thermo-card '+color+'" data-thermo-card="'+key+'"><header class="thermo-head"><span class="thermo-icon">'+this._icon(key==="dhwClimate"?"water-outline":key==="reducedClimate"?"weather-night":key==="comfortClimate"?"white-balance-sunny":"home-thermometer-outline")+'</span><div><h3>'+label+'</h3><span>'+description+'</span></div></header><div class="thermo-dial '+(c.locked?"locked":"")+'" data-thermo-dial="'+key+'"'+sliderAttr+'>'+this._thermoDrawing(c,value)+'<div class="thermo-center"><span class="thermo-status" data-thermo-status>'+this._escape(status)+'</span><strong data-thermo-value>'+this._thermoFormat(value)+' <small>'+this._escape(c.unit)+'</small></strong><span class="thermo-current">'+(c.actual===null?"Solltemperatur":'<i></i> Ist '+this._thermoFormat(c.actual)+" "+this._escape(c.unit))+'</span></div></div><div class="thermo-buttons"><button data-thermo-step="'+key+'" data-direction="-1" aria-label="'+label+' senken" '+(c.locked||lower===value?"disabled":"")+'>−</button><span data-thermo-confirmed>'+ (c.pending?"Bestätigt: "+this._thermoFormat(c.target)+" "+this._escape(c.unit):"Sollwert")+'</span><button data-thermo-step="'+key+'" data-direction="1" aria-label="'+label+' erhöhen" '+(c.locked||upper===value?"disabled":"")+'>+</button></div>'+mode+'<p class="thermo-message" role="status">'+this._escape(!c.usable?"Regelbereich oder Sollwert nicht verfügbar.":this._thermoMessages[key]||"")+'</p></article>';
+    const open=detail?"":'<button type="button" class="thermo-open-head" data-thermo-open="'+key+'" aria-label="'+label+' – Thermostat und Verlauf öffnen" title="Thermostat und Verlauf öffnen">'+this._icon("arrow-expand")+'</button>';
+    const centerOpen=detail?"":'<button type="button" class="thermo-open-center" data-thermo-open="'+key+'" aria-label="'+label+' – Detailansicht öffnen" title="Thermostat und Verlauf öffnen"></button>';
+    return '<article class="thermo-card '+color+'" data-thermo-card="'+key+'"><header class="thermo-head"><span class="thermo-icon">'+this._icon(key==="dhwClimate"?"water-outline":key==="reducedClimate"?"weather-night":key==="comfortClimate"?"white-balance-sunny":"home-thermometer-outline")+'</span><div><h3>'+label+'</h3><span>'+description+'</span></div>'+open+'</header><div class="thermo-dial-wrap"><div class="thermo-dial '+(c.locked?"locked":"")+'" data-thermo-dial="'+key+'"'+sliderAttr+'>'+this._thermoDrawing(c,value)+'<div class="thermo-center"><span class="thermo-status" data-thermo-status>'+this._escape(status)+'</span><strong data-thermo-value>'+this._thermoFormat(value)+' <small>'+this._escape(c.unit)+'</small></strong><span class="thermo-current">'+(c.actual===null?"Solltemperatur":'<i></i> Ist '+this._thermoFormat(c.actual)+" "+this._escape(c.unit))+'</span></div></div>'+centerOpen+'</div><div class="thermo-buttons"><button data-thermo-step="'+key+'" data-direction="-1" aria-label="'+label+' senken" '+(c.locked||lower===value?"disabled":"")+'>−</button><span data-thermo-confirmed>'+ (c.pending?"Bestätigt: "+this._thermoFormat(c.target)+" "+this._escape(c.unit):"Sollwert")+'</span><button data-thermo-step="'+key+'" data-direction="1" aria-label="'+label+' erhöhen" '+(c.locked||upper===value?"disabled":"")+'>+</button></div>'+mode+'<p class="thermo-message" role="status">'+this._escape(!c.usable?"Regelbereich oder Sollwert nicht verfügbar.":this._thermoMessages[key]||"")+'</p></article>';
   }
 
   _thermoPreview(dial,c,value,preview) {
@@ -1196,8 +1279,8 @@ class VitodensCockpitPanel extends HTMLElement {
     this._render();return true;
   }
 
-  _bindThermostats() {
-    const root=this.shadowRoot;
+  _bindThermostats(root=this.shadowRoot) {
+    root.querySelectorAll("[data-thermo-open]").forEach(b=>b.addEventListener("click",()=>this._openThermoDetail(b.dataset.thermoOpen)));
     root.querySelectorAll("[data-thermo-step]").forEach(b=>b.addEventListener("click",()=>{
       const key=b.dataset.thermoStep,c=this._thermoSetting(key);
       if(!c.locked)this._thermoSet(key,c.target+Number(b.dataset.direction)*c.step);
@@ -1606,6 +1689,7 @@ class VitodensCockpitPanel extends HTMLElement {
     .notice{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;margin-bottom:12px;border-radius:12px;background:var(--badbg);color:var(--bad)}
     footer{text-align:right;color:var(--muted);font-size:11px;margin:19px 0 0}
     .thermo-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start}.thermo-grid.three>.thermo-card:first-child{grid-column:1/-1;width:100%;max-width:330px;justify-self:center}.thermo-grid.single{grid-template-columns:minmax(0,1fr);margin-bottom:13px}.thermo-grid.single .thermo-card{max-width:330px;width:100%;justify-self:center}.thermo-card{min-width:0;background:var(--soft);border:1px solid var(--line);border-radius:16px;padding:12px;--dial-accent:#0d9b8b;--dial-current:#478ed9}.thermo-card.water{--dial-accent:#dd8853;--dial-current:#478ed9}.thermo-card.reduced{--dial-accent:#7895c8}.thermo-card.comfort{--dial-accent:#d8aa4d}.dark .thermo-card.room{--dial-accent:#66ddc2}.thermo-head{display:flex;align-items:center;gap:8px;margin:0 0 6px;min-width:0}.thermo-icon{display:grid;place-items:center;width:34px;height:34px;flex:none;border-radius:10px;color:var(--dial-accent);background:var(--surface);border:1px solid var(--line)}.thermo-icon ha-icon{--mdc-icon-size:18px}.thermo-head>div{min-width:0}.thermo-head h3{margin:0 0 2px;font-size:13px;font-weight:750;line-height:1.2;overflow-wrap:anywhere}.thermo-head>div>span{display:block;color:var(--muted);font-size:10px;line-height:1.2}.thermo-dial{width:100%;max-width:280px;margin:0 auto;position:relative;aspect-ratio:220/188;touch-action:pan-y pinch-zoom;user-select:none;cursor:pointer;outline:none}.thermo-dial.locked{cursor:default}.thermo-dial:focus-visible{outline:2px solid var(--brand);outline-offset:2px;border-radius:15px}.thermo-svg{width:100%;height:100%;display:block;touch-action:pan-y pinch-zoom}.thermo-track,.thermo-fill{fill:none;stroke-width:12;stroke-linecap:round}.thermo-track{stroke:var(--line)}.thermo-fill{stroke:var(--dial-accent)}.thermo-tick{stroke:var(--muted);stroke-width:1;opacity:.5}.thermo-knob{fill:var(--surface);stroke:var(--dial-accent);stroke-width:3}.thermo-knob-hit{fill:transparent;touch-action:none;cursor:grab}.thermo-actual-dot{fill:var(--dial-current);stroke:var(--surface);stroke-width:1.5}.thermo-limit{fill:var(--muted);font-size:10px;font-weight:500}.thermo-center{position:absolute;left:15%;right:15%;top:29%;display:flex;flex-direction:column;align-items:center;gap:4px;text-align:center;pointer-events:none;line-height:1.2}.thermo-status{font-size:11px;color:var(--muted);font-weight:650;max-width:100%;overflow-wrap:anywhere}.thermo-center strong{font-size:clamp(27px,3vw,39px);font-weight:760;letter-spacing:-1.6px;white-space:nowrap;line-height:1.1}.thermo-center strong small{font-size:13px;color:var(--muted);letter-spacing:0;font-weight:550;vertical-align:super}.thermo-current{font-size:11px;color:var(--muted);white-space:nowrap;display:flex;align-items:center;gap:5px}.thermo-current i{width:7px;height:7px;color:var(--dial-current)}.thermo-buttons{display:grid;grid-template-columns:36px minmax(0,1fr) 36px;gap:4px;align-items:center;margin-top:-3px}.thermo-buttons button{padding:0;min-height:36px;font-size:20px;line-height:1;border-radius:10px;background:var(--surface);color:var(--dial-accent)}.thermo-buttons>span{text-align:center;color:var(--muted);font-size:10px;line-height:1.2;overflow-wrap:anywhere}.thermo-mode{display:block;font-size:10px;color:var(--muted);margin-top:10px}.thermo-mode select{display:block;width:100%;min-width:0;max-width:100%;margin-top:4px;min-height:34px;padding:6px;border:1px solid var(--line);border-radius:9px;color:var(--ink);background:var(--surface);font:inherit;font-size:11px}.thermo-message{color:var(--muted);font-size:10px;margin:5px 0 0;line-height:1.3}.thermo-message:empty{display:none}.thermo-grid .thermo-card:first-child:only-child{width:100%}
+    .thermo-head{position:relative;padding-right:24px}.thermo-open-head{position:absolute;inset:0;display:flex;align-items:center;justify-content:flex-end;background:transparent!important;border:0!important;padding:0 2px;color:var(--muted);cursor:pointer}.thermo-open-head ha-icon{--mdc-icon-size:16px}.thermo-open-head:hover{color:var(--brand)}.thermo-dial-wrap{position:relative;width:100%;max-width:280px;margin:0 auto}.thermo-open-center{position:absolute;top:30%;left:28%;width:44%;height:36%;background:transparent!important;border:0!important;min-height:0;padding:0;cursor:zoom-in;touch-action:pan-y pinch-zoom;border-radius:20px}.thermo-open-center:focus-visible,.thermo-open-head:focus-visible{outline:2px solid var(--brand);outline-offset:2px}.thermo-detail-holder{max-width:450px;margin:14px auto 22px}.thermo-detail-holder>.thermo-card{max-width:none;width:100%;padding:16px;border-radius:18px}.thermo-detail-holder .thermo-head{display:none}.thermo-detail-holder .thermo-dial-wrap,.thermo-detail-holder .thermo-dial{max-width:390px}.thermo-detail-holder .thermo-center{gap:7px}.thermo-detail-holder .thermo-center strong{font-size:clamp(38px,8vw,60px)}.thermo-detail-holder .thermo-center strong small{font-size:17px}.thermo-detail-holder .thermo-current,.thermo-detail-holder .thermo-status{font-size:14px}.thermo-detail-holder .thermo-buttons{grid-template-columns:46px minmax(0,1fr) 46px}.thermo-detail-holder .thermo-buttons button{min-height:44px;font-size:25px}.thermo-detail-holder .thermo-buttons>span,.thermo-detail-holder .thermo-mode,.thermo-detail-holder .thermo-message{font-size:12px}.thermo-detail-holder .thermo-mode select{font-size:14px;min-height:40px}.thermo-history-title{margin:0 0 8px;font-size:18px}.thermostat-dialog .history-range{margin-top:8px}.history-target{stroke:#d98b42;stroke-width:2;stroke-dasharray:6 4;fill:none;stroke-linejoin:round;vector-effect:non-scaling-stroke}.history-target-point{fill:#d98b42;fill-opacity:.6}.history-target-point:hover{fill-opacity:1}.history-legend i.target{background:transparent;border-top:2px dashed #d98b42;height:0}.thermo-history-note{margin-top:8px}.thermostat-dialog{overscroll-behavior:contain}.thermostat-dialog>.history-head{position:sticky;top:-1px;z-index:5;background:var(--surface);padding-bottom:8px}.thermostat-dialog button{touch-action:manipulation}.thermostat-dialog .thermo-open-center{touch-action:pan-y pinch-zoom}@media(max-width:450px){.thermo-detail-holder>.thermo-card{padding:10px}.thermo-detail-holder .thermo-center strong{font-size:clamp(32px,10vw,50px)}.thermo-detail-holder .thermo-status,.thermo-detail-holder .thermo-current{font-size:12px}.thermo-detail-holder .thermo-center{gap:4px}.thermo-head{padding-right:18px}.thermo-open-head ha-icon{--mdc-icon-size:13px}}
     @media(max-width:700px){.thermo-card{padding:9px}.thermo-head h3{font-size:12px}.thermo-head>div>span{font-size:9px}.thermo-icon{width:28px;height:28px}.thermo-icon ha-icon{--mdc-icon-size:16px}.thermo-center strong{font-size:clamp(24px,6.6vw,35px)}.thermo-center strong small{font-size:11px}.thermo-status,.thermo-current{font-size:10px}.thermo-buttons{grid-template-columns:34px minmax(0,1fr) 34px}.thermo-buttons button{min-height:38px}.thermo-grid{gap:7px}}
     @media(max-width:350px){.thermo-grid:not(.single){grid-template-columns:1fr}.thermo-grid.three>.thermo-card:first-child{grid-column:auto}.thermo-card{max-width:280px;width:100%;justify-self:center}}
     .schema-panel{padding:22px;min-width:0}.schema-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:16px}.schema-head h2{margin:0 0 3px;font-size:19px}.schema-head p{margin:0;color:var(--muted);font-size:12px}.schema-state{display:inline-flex;align-items:center;gap:5px;border-radius:20px;padding:5px 8px;white-space:nowrap;font-size:11px;font-weight:650;background:var(--soft);color:var(--muted)}.schema-state.on{background:var(--goodbg);color:var(--good)}.schema-state i{width:6px;height:6px}.schema-fault .schema-state.on{background:var(--badbg);color:var(--bad)}.schema-context{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:24px}.schema-reading{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:5px;min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:11px;background:var(--soft);color:var(--ink);text-align:left;font-weight:500;overflow-wrap:anywhere;line-height:1.3}.schema-reading>span{font-size:11px;color:var(--muted);padding-right:16px}.schema-reading strong{font-size:17px;font-weight:750;letter-spacing:-.3px}.schema-reading strong small{font-size:11px;color:var(--muted);letter-spacing:0;font-weight:550}.schema-reading>ha-icon{position:absolute;right:9px;top:10px;--mdc-icon-size:14px;color:var(--muted)}.schema-reading.big strong{font-size:clamp(20px,2.4vw,27px);letter-spacing:-.8px}.schema-reading.schema-static>span{padding-right:0}.schema-static{cursor:auto}.schema-context .schema-static strong{font-size:14px;letter-spacing:0}.schema-warning{padding:10px 12px;background:var(--soft);color:var(--muted);border-radius:10px;font-size:12px;margin-bottom:14px;display:flex;gap:8px;align-items:center}.schema-board{display:grid;grid-template-columns:minmax(0,1fr) clamp(65px,10vw,112px) minmax(0,1.27fr);grid-template-areas:"boiler pipe consumers";align-items:stretch;position:relative;isolation:isolate;border:1px solid var(--line);border-radius:17px;background:var(--bg);background-image:radial-gradient(var(--line) 1px,transparent 1px);background-size:15px 15px;padding:16px}.schema-boiler{grid-area:boiler;align-self:center}.schema-connector{grid-area:pipe;position:relative;min-width:0;align-self:stretch}.schema-consumers{grid-area:consumers;display:grid;grid-template-rows:1fr 1fr;gap:14px;min-width:0}.schema-device{background:var(--surface);border:1px solid var(--line);border-radius:15px;box-shadow:0 4px 15px #0000000b;padding:15px;min-width:0;position:relative;z-index:1;align-content:center}.schema-device-head{display:flex;align-items:center;gap:12px;margin-bottom:13px;min-width:0}.schema-device-head>div{min-width:0}.schema-device-head h3{margin:2px 0 5px;font-size:18px;line-height:1.2;letter-spacing:-.4px;overflow-wrap:anywhere}.schema-eyebrow{font-size:10px;color:var(--muted);font-weight:650;letter-spacing:.5px}.schema-device-symbol{display:grid;place-items:center;position:relative;width:52px;height:64px;border-radius:9px;border:1px solid var(--line);background:var(--soft);color:var(--brand);flex:none}.schema-device-symbol ha-icon{--mdc-icon-size:29px}.schema-device-symbol.boiler{background:linear-gradient(160deg,var(--surface),var(--soft));color:#e87945;padding-bottom:12px;border-radius:8px 8px 5px 5px}.schema-boiler-display{position:absolute;bottom:7px;display:flex;gap:3px;border:1px solid var(--line);background:var(--surface);padding:4px 5px;border-radius:3px}.schema-boiler-display i{width:4px;height:4px;color:var(--muted)}.schema-device-symbol.radiator{color:#e87945;border-radius:7px;background:repeating-linear-gradient(90deg,transparent 0 8px,var(--line) 8px 9px),var(--soft)}.schema-device-symbol.tank{color:#478ed9;border-radius:14px 14px 14px 14px;background:linear-gradient(180deg,#e8794524 0 55%,#478ed925 100%),var(--soft);overflow:hidden}.schema-tank-lines{position:absolute;inset:8px 5px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);pointer-events:none}.schema-main-read{position:relative;margin:0 0 8px}.schema-main-read>.schema-reading{width:100%;padding-right:60px}.schema-flame{position:absolute;right:14px;bottom:10px;color:var(--muted);pointer-events:none}.schema-flame ha-icon{--mdc-icon-size:30px}.schema-flame.lit{color:#e87945;filter:drop-shadow(0 0 6px #e8794570)}.schema-read-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.schema-device-foot{margin-top:11px;border-top:1px solid var(--line);padding-top:8px}.schema-pump{display:flex;align-items:center;gap:8px;padding:7px 0;min-width:0}.schema-pump-icon{display:grid;place-items:center;border:1px solid var(--line);background:var(--soft);color:var(--muted);border-radius:50%;width:30px;height:30px;flex:none}.schema-pump-icon ha-icon{--mdc-icon-size:17px}.schema-pump-icon.spinning{color:var(--brand);border-color:var(--brand);background:var(--goodbg)}.schema-pump-icon.spinning ha-icon{animation:schema-spin 3s linear infinite}.schema-pump-name{min-width:0;flex:1;overflow-wrap:anywhere}.schema-pump-name strong{display:block;font-size:12px}.schema-pump-name small{font-size:10px;color:var(--muted);display:block;margin-top:3px}.schema-fault,.schema-tail{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--muted);padding-top:6px}.schema-tail>div{display:flex;gap:5px;align-items:center;flex-wrap:wrap}.schema-tail.right{justify-content:flex-end}.schema-link{border:0;background:transparent;color:var(--brand);padding:5px 0;font-size:11px;min-height:30px;display:flex;gap:4px;align-items:center}.schema-link ha-icon{--mdc-icon-size:14px}.schema-branch-status{font-size:11px;color:var(--muted);overflow-wrap:anywhere}.schema-branch-status.lit{color:var(--good);font-weight:650}.schema-recirculation{display:flex;align-items:center;gap:7px;border-top:1px dashed var(--line)}.schema-loop{color:var(--muted);display:inline-flex;align-items:center;flex:none}.schema-loop ha-icon{--mdc-icon-size:16px}.schema-recirculation.alive .schema-loop{color:var(--brand)}.schema-recirculation.alive .schema-loop ha-icon{animation:schema-spin 3s linear infinite}.schema-recirculation .schema-pump{flex:1}.schema-pipes{width:100%;height:100%;position:absolute;inset:0;overflow:visible;pointer-events:none}.schema-pipes.mobile{display:none}.schema-pipe,.schema-pulse{fill:none;stroke-width:4;stroke-linecap:round;stroke-linejoin:round}.schema-pipe.supply{stroke:#d9825f;opacity:.65}.schema-pipe.return{stroke:#589bd6;opacity:.65}.schema-pipe.alive{opacity:1}.schema-pulse{stroke-width:2;stroke-dasharray:3 10;animation:schema-trace 1.3s linear infinite}.schema-pulse.supply{stroke:#ffdbc8}.schema-pulse.return{stroke:#c7e4ff;animation-direction:reverse}@keyframes schema-trace{to{stroke-dashoffset:-26}}@keyframes schema-spin{to{transform:rotate(360deg)}}.schema-legend{display:flex;gap:10px 18px;flex-wrap:wrap;margin:15px 0 8px;color:var(--muted);font-size:11px}.schema-legend span{display:inline-flex;align-items:center;gap:6px}.schema-legend i{width:19px;height:4px;border-radius:2px}.schema-legend i.supply{background:#d9825f}.schema-legend i.return{background:#589bd6}.schema-legend i.activity{height:8px;border:1px dashed #66b9a2;background:var(--goodbg)}.schema-note{font-size:11px;line-height:1.45;color:var(--muted);margin:0;max-width:950px}
@@ -1623,6 +1707,7 @@ class VitodensCockpitPanel extends HTMLElement {
 
   _render() {
     if (!this.shadowRoot || !this._hass) return;
+    if(this._activeHistory?.thermoKey){this._scrollRenderQueued=true;this._refreshThermoDetail(this._forceRender);return;}
     if(this._weekDrag||this._thermoDrag||(!this._forceRender&&(this._scrollBusy()||this._activeHistory))){this._scrollRenderQueued=true;return;}
     const page = this._activePage || "overview";
     const tabs = {overview:["Übersicht","view-dashboard-outline"],schema:["Anlagenschema","sitemap"],heating:["Heizung","radiator"],curve:["Heizkurve","chart-line"],hotwater:["Warmwasser","water-outline"],diagnostics:["Diagnose","pulse"],schedules:["Zeitpläne","calendar-clock"]};
@@ -1658,7 +1743,7 @@ class VitodensCockpitPanel extends HTMLElement {
     const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
-    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.7.0</footer></div>';
+    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.8.0</footer></div>';
     const main=this.shadowRoot.querySelector("main.page");
     if(main){main.className=pageClass;main.innerHTML=markup;}
     else this.shadowRoot.innerHTML='<style>'+this._styles()+'</style><main class="'+pageClass+'">'+markup+'</main>';
@@ -1709,6 +1794,7 @@ class VitodensCockpitPanel extends HTMLElement {
       });
     });
     this._bindThermostats();
+    if(this._thermoReturnFocus){const key=this._thermoReturnFocus;this._thermoReturnFocus=null;[...this.shadowRoot.querySelectorAll(".thermo-open-head")].find(el=>el.dataset.thermoOpen===key)?.focus({preventScroll:true});}
     // Preserve keyboard focus when live updates replace the dial's DOM node.
     if(dialKey&&!this._activeHistory){
       const dial=[...this.shadowRoot.querySelectorAll('[data-thermo-dial][role="slider"]')]
