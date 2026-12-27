@@ -1609,7 +1609,7 @@ class VitodensCockpitPanel extends HTMLElement {
     const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
-    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.5.1</footer></div>';
+    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.6.0</footer></div>';
     const main=this.shadowRoot.querySelector("main.page");
     if(main){main.className=pageClass;main.innerHTML=markup;}
     else this.shadowRoot.innerHTML='<style>'+this._styles()+'</style><main class="'+pageClass+'">'+markup+'</main>';
@@ -1672,7 +1672,136 @@ if (!customElements.get("vitodens-cockpit-panel")) {
   customElements.define("vitodens-cockpit-panel", VitodensCockpitPanel);
 }
 
+// A permanent HA sidebar page, using the same schedule editor and real entities
+// as the Cockpit. It has no internal Cockpit navigation and cannot change pages.
+class VitodensWeekPanel extends VitodensCockpitPanel {
+  constructor() {
+    super();
+    this._activePage = "schedules";
+  }
 
+  connectedCallback() {
+    super.connectedCallback();
+    if (this._weekClockTimer == null) {
+      this._weekClockTimer = setInterval(() => {
+        if (!this._hass) return;
+        const now = this._weekNow();
+        const key = now.day + ":" + now.minute;
+        if (key !== this._weekClockKey) this._render();
+      }, 15000);
+    }
+    this._render();
+  }
 
+  disconnectedCallback() {
+    clearInterval(this._weekClockTimer);
+    this._weekClockTimer = null;
+    super.disconnectedCallback();
+  }
 
+  _styles() {
+    return super._styles() + `
+      .fixed-week { padding: clamp(12px, 2.5vw, 34px); }
+      .fixed-week .shell { max-width: 1800px; }
+      .fixed-week .fixed-week-bar {
+        display:flex; align-items:center; justify-content:space-between;
+        gap:12px; margin-bottom:16px;
+      }
+      .fixed-week .fixed-week-brand {
+        display:flex; gap:10px; align-items:center; font-size:14px; font-weight:700;
+      }
+      .fixed-week .fixed-week-brand ha-icon { color:var(--brand); --mdc-icon-size:20px; }
+      .fixed-week .week-overview { padding:clamp(16px,2.4vw,32px); }
+      .fixed-week .week-header h2 { font-size:clamp(20px,2vw,25px); margin:0 0 6px; }
+      .fixed-week .week-muted { font-size:13px; }
+      .fixed-week .week-tabs { gap:8px; }
+      .fixed-week .week-tab { min-height:46px; padding:10px 17px; }
+      .fixed-week .week-tools { margin-top:22px; }
+      .fixed-week .week-tool { min-height:42px; font-size:13px; }
+      .fixed-week .week-axis { margin-top:22px; }
+      .fixed-week .week-axis>div, .fixed-week .week-row-status { font-size:12px; }
+      .fixed-week .week-track { height:47px; }
+      .fixed-week .week-row { padding:9px 0; }
+      .fixed-week .week-day { font-size:14px; }
+      .fixed-week .week-block span, .fixed-week .week-preview-slot { font-size:12px; font-weight:700; }
+      .fixed-week .week-row.today { background:var(--soft); }
+      .fixed-week .week-row.today .week-day { color:var(--brand); }
+      .fixed-week .week-legend { font-size:12px; margin:18px 0 22px; }
+      .fixed-week .week-footer { padding-top:18px; }
+      .fixed-week .week-footer strong { font-size:16px; }
+      .fixed-week .week-primary { min-height:44px; }
+      .fixed-week.dark .week-track { border-color:#3b5360; }
+      .fixed-week.dark .week-block:not(.running) { background:#087f72; }
+      .fixed-week.dark .week-primary { color:#102820; }
+      .fixed-week .week-overview > p[role="status"]:empty { display:none; }
+      @media(min-width:1000px) {
+        .fixed-week .week-axis,.fixed-week .week-row { grid-template-columns:125px minmax(0,1fr) 128px; gap:12px; }
+      }
+      @media(max-width:850px) {
+        .fixed-week .week-day { font-size:12px; }
+        .fixed-week .week-row-status { font-size:11px; }
+      }
+      @media(max-width:520px) {
+        .fixed-week .fixed-week-bar { margin-bottom:10px; }
+        .fixed-week .fixed-week-brand { font-size:12px; gap:6px; }
+        .fixed-week .week-overview { padding:12px; }
+        .fixed-week .week-muted { font-size:12px; }
+        .fixed-week .week-tab { min-height:40px; padding:8px; }
+        .fixed-week .week-tool { min-height:39px; font-size:11px; }
+        .fixed-week .week-tools { margin-top:14px; }
+        .fixed-week .week-track { height:34px; }
+        .fixed-week .week-axis>div,.fixed-week .week-row-status { font-size:9px; }
+        .fixed-week .week-row { padding:7px 0; }
+        .fixed-week .week-legend { font-size:10px; }
+      }
+    `;
+  }
 
+  _render() {
+    if (!this.shadowRoot || !this._hass) return;
+    if (this._weekDrag || (!this._forceRender && this._scrollBusy())) {
+      this._scrollRenderQueued = true;
+      return;
+    }
+    const root = this.shadowRoot;
+    const active = root.activeElement;
+    if (!this._forceRender && active?.matches?.("[data-schedule-input]")) return;
+    const focusBlock = active?.dataset?.weekBlock;
+    const scrollTop = this.scrollTop || 0;
+    const oldSelection = this._renderedWeekSelection;
+    const detailWasOpen = root.querySelector(".week-text")?.open;
+    const week = this._scheduleCard();
+    const selection = this._scheduleType + ":" + this._weekSelected;
+    const now = this._weekNow();
+    this._weekClockKey = now.day + ":" + now.minute;
+    this._scrollRenderQueued = false;
+    const connected = this._state("connection", "");
+    const connectionLabel = connected==="on"?"Optolink verbunden":connected==="off"?"Optolink getrennt":"Home Assistant";
+    const pageClass = "page fixed-week " + (this._isDark()?"dark ":"") + (this._narrow?"narrow":"");
+    const markup = '<div class="shell"><header class="fixed-week-bar"><div class="fixed-week-brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button>'+this._icon("calendar-clock")+'<span>Vitodens Cockpit</span></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header>'+week+'</div>';
+    let main = root.querySelector("main.page");
+    if (main) {
+      main.className = pageClass;
+      main.innerHTML = markup;
+    } else {
+      root.innerHTML = '<style>'+this._styles()+'</style><main class="'+pageClass+'">'+markup+'</main>';
+    }
+    this._renderedWeekSelection = selection;
+    if (detailWasOpen && oldSelection === selection) {
+      const details = root.querySelector(".week-text");
+      if (details) details.open = true;
+    }
+    this.scrollTop = scrollTop;
+    root.querySelector(".menu-toggle")?.addEventListener("click", () => {
+      this.dispatchEvent(new Event("hass-toggle-menu", {bubbles:true, composed:true}));
+    });
+    this._bindWeek();
+    if (focusBlock) {
+      [...root.querySelectorAll("[data-week-block]")].find(el=>el.dataset.weekBlock===focusBlock)?.focus({preventScroll:true});
+    }
+  }
+}
+
+if (!customElements.get("vitodens-week-panel")) {
+  customElements.define("vitodens-week-panel", VitodensWeekPanel);
+}

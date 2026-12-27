@@ -1,9 +1,9 @@
 # Vitodens Cockpit
 
-Version 1.1.1 – Home-Assistant-Integration mit eigener Cockpit-Seite.
+Version 2.6.0 – Home-Assistant-Integration mit zwei festen Seitenleisten-Einträgen.
 
-- FRITZ!Box-inspiriertes helles Kacheldesign
-- Live-Daten aus ESPHome/Home Assistant
-- Heizungsstatus, Temperaturen, Brenner, Pumpen und Diagnose
-- Spar- und Partybetrieb sowie Solltemperatursteuerung
-- Abhängigkeiten für HTTP, Frontend und Custom Panel explizit deklariert
+- Cockpit mit Live-Daten aus ESPHome/Home Assistant: Temperaturen, Brenner, Pumpen, Diagnose, Heizkurve und Solltemperaturen
+- Eigenständiges Wochenprogramm für Heizung, Warmwasser und Zirkulation
+- Interaktive Zeitfenster im 10-Minuten-Raster, Entwürfe und bestätigtes Speichern
+- Automatischer Dark Mode passend zu Home Assistant
+- Keine manuelle Lovelace-Konfiguration nötig
