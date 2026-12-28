@@ -1897,7 +1897,7 @@ class VitodensCockpitPanel extends HTMLElement {
     const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
-    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.9.4</footer></div>';
+    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.10.0</footer></div>';
     const main=this.shadowRoot.querySelector("main.page");
     const previousMarkers=samePage?this._thermoCapture(main):null;
     if(main){main.className=pageClass;if(samePage&&page==="overview")this._updateOverviewMarkup(main,markup);else main.innerHTML=markup;}
@@ -1961,6 +1961,114 @@ class VitodensCockpitPanel extends HTMLElement {
     }
   }
 }
+// The Lovelace card deliberately reuses the panel's thermostat, control and
+// recorder implementation so that both views stay in sync without duplicated logic.
+class VitodensThermostatCard extends VitodensCockpitPanel {
+  static getStubConfig() { return {display:"both"}; }
+
+  setConfig(config) {
+    if(!config || typeof config!=="object")throw new Error("Konfiguration fehlt.");
+    const display=config.display??"both";
+    if(!["both","room","water"].includes(display))throw new Error("display muss both, room oder water sein.");
+    const aliases={room_entity:["roomClimate","climate"],water_entity:["dhwClimate","climate"],room_sensor:["room","sensor"],water_sensor:["dhw","sensor"],heating_mode_sensor:["heatingMode","sensor"],temperature_mode_sensor:["temperatureMode","sensor"],water_status_sensor:["dhwStatus","sensor"]};
+    const overrides={};
+    for(const [option,[key,domain]] of Object.entries(aliases)){
+      const id=config[option];
+      if(id===undefined||id===null||id==="")continue;
+      if(typeof id!=="string"||!new RegExp("^"+domain+"\\.[a-z0-9_]+$").test(id))throw new Error(option+": gültige "+domain+"-Entität erforderlich.");
+      overrides[key]=id;
+    }
+    // Explicit climate IDs must not accidentally borrow another appliance's sensors.
+    if(overrides.roomClimate)for(const key of ["room","heatingMode","temperatureMode"])if(!(key in overrides))overrides[key]=null;
+    if(overrides.dhwClimate)for(const key of ["dhw","dhwStatus"])if(!(key in overrides))overrides[key]=null;
+    const next={display,overrides};
+    if(JSON.stringify(next)===JSON.stringify(this._cardConfig))return;
+    this._clearCardState();
+    this._cardConfig=next;
+    this._render();
+  }
+
+  _resolvedId(key) {
+    const overrides=this._cardConfig?.overrides;
+    return overrides&&Object.hasOwn(overrides,key)?overrides[key]||undefined:super._resolvedId(key);
+  }
+
+  getCardSize() { return this._cardConfig?.display==="both"?7:5; }
+  getGridOptions() { return {columns:12,min_columns:6,rows:"auto",min_rows:4}; }
+
+  connectedCallback() { super.connectedCallback();this._render(); }
+  disconnectedCallback() { super.disconnectedCallback();this._clearCardState(); }
+
+  _clearCardState() {
+    Object.values(this._thermoPending).forEach(p=>clearTimeout(p.timer));
+    this._thermoPending={};this._thermoMessages={};
+    if(this._modePending)clearTimeout(this._modePending.timer);
+    this._modePending=null;this._modeMessage="";
+    this._activeHistory=null;this._thermoDrag=null;
+    this._historyRenderQueued=false;this._thermoDetailQueued=false;
+    if(this._historyKeyHandler){document.removeEventListener("keydown",this._historyKeyHandler);this._historyKeyHandler=null;}
+    this.shadowRoot?.querySelector(".history-backdrop")?.remove();
+    const main=this.shadowRoot?.querySelector("main.page");if(main)main.inert=false;
+  }
+
+  set hass(hass) {
+    this._hass=hass;
+    this._reconcileControls();this._thermoReconcile();
+    this._render();
+  }
+  get hass() { return this._hass; }
+
+  _styles() { return super._styles()+`
+    :host{height:auto;max-height:none;overflow:visible;display:block;touch-action:pan-y pinch-zoom}
+    .page.lovelace-thermo{min-height:0;padding:12px;background:var(--surface);border:1px solid var(--ha-card-border-color,var(--line));border-radius:var(--ha-card-border-radius,18px);box-shadow:var(--ha-card-box-shadow,none);container-type:inline-size}
+    .lovelace-thermo .thermo-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:0}
+    .lovelace-thermo .thermo-grid.single{grid-template-columns:minmax(0,1fr)}
+    .lovelace-thermo .thermo-card{max-width:none;width:100%;padding:12px}
+    .lovelace-thermo .thermo-grid.single .thermo-card{max-width:none}
+    .lovelace-thermo .thermo-head h3{font-size:13px}
+    .lovelace-thermo .thermo-head>div>span{font-size:10px}
+    .lovelace-thermo .thermo-center strong{font-size:clamp(25px,14cqi,39px)}
+    .lovelace-thermo .thermo-grid:not(.single) .thermo-center strong{font-size:clamp(25px,7cqi,39px)}
+    @container(max-width:420px){.lovelace-thermo .thermo-grid:not(.single){grid-template-columns:1fr}.lovelace-thermo .thermo-grid:not(.single) .thermo-center strong{font-size:clamp(25px,14cqi,39px)}}
+  `; }
+
+  _render() {
+    if(!this._cardConfig||!this._hass||!this.shadowRoot||this.isConnected===false)return;
+    if(this._activeHistory?.thermoKey){this._scrollRenderQueued=true;this._refreshThermoDetail(this._forceRender);return;}
+    if(this._thermoDrag||(!this._forceRender&&(this._scrollBusy()||this._activeHistory))){this._scrollRenderQueued=true;return;}
+    const previous=this.shadowRoot.activeElement;
+    if(previous?.matches?.("[data-thermo-mode]")&&!this._forceRender){this._scrollRenderQueued=true;return;}
+    const display=this._cardConfig.display;
+    const markup='<div class="thermo-grid'+(display==="both"?"":" single")+'">'+(display!=="water"?this._climate("roomClimate","Hauptthermostat"):"")+(display!=="room"?this._climate("dhwClimate","Warmwasser"):"")+'</div>';
+    const pageClass="page lovelace-thermo"+(this._isDark()?" dark":"");
+    let main=this.shadowRoot.querySelector("main.page");
+    this._scrollRenderQueued=false;
+    if(main&&main._cardMarkup===markup&&main.className===pageClass&&!this._thermoReturnFocus)return;
+    const previousMarkers=this._thermoCapture(main);
+    if(!main){this.shadowRoot.innerHTML='<style>'+this._styles()+'</style><main class="'+pageClass+'"></main>';main=this.shadowRoot.querySelector("main.page");}
+    main.className=pageClass;
+    // Carry the current position through refreshes.
+    main.innerHTML=markup;main._cardMarkup=markup;
+    this._thermoAnimate(main,previousMarkers);
+    this._bindThermostats(main);
+    main.querySelector("[data-thermo-mode]")?.addEventListener("blur",()=>{if(this._scrollRenderQueued)this._render();});
+    const key=this._thermoReturnFocus||previous?.dataset?.thermoDial||previous?.dataset?.thermoOpen;
+    const selector=this._thermoReturnFocus||previous?.dataset?.thermoOpen?".thermo-open-head":"[data-thermo-dial][role=slider]";
+    this._thermoReturnFocus=null;
+    if(key)[...main.querySelectorAll(selector)].find(e=>(e.dataset.thermoOpen||e.dataset.thermoDial)===key)?.focus({preventScroll:true});
+  }
+}
+
+if (!customElements.get("vitodens-thermostat-card")) {
+  customElements.define("vitodens-thermostat-card", VitodensThermostatCard);
+}
+if(typeof window!=="undefined"){
+  window.customCards=window.customCards||[];
+  if(!window.customCards.some(card=>card.type==="vitodens-thermostat-card")){
+    window.customCards.push({type:"vitodens-thermostat-card",name:"Vitodens Thermostate",description:"Hauptthermostat und Warmwasser mit animierten Ringen, Sollwerten und Temperaturverlauf.",preview:false,documentationURL:"https://github.com/mksp1996/vitodens-hacs-dashboard#lovelace-karte"});
+  }
+}
+
 if (!customElements.get("vitodens-cockpit-panel")) {
   customElements.define("vitodens-cockpit-panel", VitodensCockpitPanel);
 }

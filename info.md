@@ -1,6 +1,6 @@
 # Vitodens Cockpit
 
-Version 2.9.4 – Home-Assistant-Integration mit eigener Cockpit-Seite.
+Version 2.10.0 – Home-Assistant-Integration mit eigener Cockpit-Seite.
 
 - FRITZ!Box-inspiriertes helles Kacheldesign
 - Live-Daten aus ESPHome/Home Assistant
@@ -14,3 +14,4 @@ Version 2.9.4 – Home-Assistant-Integration mit eigener Cockpit-Seite.
 - Weicher Farbverlauf beim Wechsel des Brennerstatus
 - Animierte Ist- und Sollwert-Punkte entlang des Thermostatrings
 - Animierte Flamme mit Größenänderung entsprechend der Brennerleistung
+- Eigenständige Lovelace-Thermostatkarte mit animierten Ringen und Verlauf
