@@ -869,7 +869,8 @@ class VitodensCockpitPanel extends HTMLElement {
     const prev=this.shadowRoot.activeElement;
     const selector=prev?.dataset?.thermoDial?'[data-thermo-dial][role="slider"]':prev?.dataset?.thermoStep?'[data-thermo-step][data-direction="'+(prev.dataset.direction==="-1"?"-1":"1")+'"]':null;
     const focused=prev&&holder.contains(prev);
-    holder.innerHTML=markup;holder._thermoMarkup=markup;this._bindThermostats(holder);
+    const previousMarkers=this._thermoCapture(holder);
+    holder.innerHTML=markup;holder._thermoMarkup=markup;this._thermoAnimate(holder,previousMarkers);this._bindThermostats(holder);
     if(focused&&selector)holder.querySelector(selector)?.focus({preventScroll:true});
   }
 
@@ -1033,6 +1034,7 @@ class VitodensCockpitPanel extends HTMLElement {
     if(previousDialog&&(this._scrollBusy()||this._thermoDrag)){this._historyRenderQueued=true;return;}
     this._historyRenderQueued=false;
     const historyScroll=previousDialog?.scrollTop||0;
+    const previousMarkers=this._thermoCapture(previousDialog);
     const active = this._activeHistory;
     const {key, title, color, range} = active;
     const entity = this._entity(active.thermoKey||key);
@@ -1083,7 +1085,7 @@ class VitodensCockpitPanel extends HTMLElement {
     this.shadowRoot.querySelectorAll(".history-backdrop").forEach(node => node.remove());
     this.shadowRoot.appendChild(backdrop);
     if(active.thermoKey){const main=this.shadowRoot.querySelector("main.page");if(main)main.inert=true;}
-    if(active.thermoKey){const holder=backdrop.querySelector(".thermo-detail-holder");holder._thermoMarkup=this._climate(active.thermoKey,title,true);this._bindThermostats(holder);this._thermoDetailQueued=false;}
+    if(active.thermoKey){const holder=backdrop.querySelector(".thermo-detail-holder");holder._thermoMarkup=this._climate(active.thermoKey,title,true);this._thermoAnimate(holder,previousMarkers);this._bindThermostats(holder);this._thermoDetailQueued=false;}
     const dialog=backdrop.querySelector(".history-dialog");if(dialog)dialog.scrollTop=historyScroll;
     if(!previousDialog||previousFocus?.matches?.(".history-close"))backdrop.querySelector(".history-close").focus({preventScroll:true});
     else if(previousFocus?.dataset?.range)backdrop.querySelector('[data-range="'+range+'"]')?.focus({preventScroll:true});
@@ -1195,6 +1197,70 @@ class VitodensCockpitPanel extends HTMLElement {
     return "M "+a.x.toFixed(2)+" "+a.y.toFixed(2)+" A 82 82 0 "+(angle+135>180?1:0)+" 1 "+b.x.toFixed(2)+" "+b.y.toFixed(2);
   }
 
+  _thermoMotionEnabled() {
+    return typeof window.requestAnimationFrame==="function"&&typeof window.performance?.now==="function"&&!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  _thermoMarkerAngle(node) {
+    if(!node||node.getAttribute?.("visibility")==="hidden")return null;
+    const x=node.getAttribute?.("cx"),y=node.getAttribute?.("cy");
+    if(x==null||y==null||!Number.isFinite(Number(x))||!Number.isFinite(Number(y)))return null;
+    return Math.max(-135,Math.min(135,Math.atan2(Number(x)-110,99-Number(y))*180/Math.PI));
+  }
+
+  _thermoCapture(root) {
+    const result=new Map();
+    if(!this._thermoMotionEnabled())return result;
+    for(const dial of root?.querySelectorAll?.("[data-thermo-dial]")||[]){
+      const range=[dial.getAttribute("aria-valuemin"),dial.getAttribute("aria-valuemax")].join("|");
+      result.set(dial.dataset.thermoDial,{range,target:this._thermoMarkerAngle(dial.querySelector("[data-thermo-knob]")),actual:this._thermoMarkerAngle(dial.querySelector(".thermo-actual-dot")),motion:{...dial._thermoMotion}});
+    }
+    return result;
+  }
+
+  _thermoDrawMarker(dial,kind,angle) {
+    const point=this._thermoPoint(angle);
+    const markers=kind==="actual"?[".thermo-actual-dot"]:["[data-thermo-knob]","[data-thermo-knob-hit]"];
+    for(const selector of markers){const node=dial.querySelector(selector);node?.setAttribute("cx",point.x);node?.setAttribute("cy",point.y);}
+    if(kind==="target"){
+      const arc=dial.querySelector("[data-thermo-arc]");
+      arc?.setAttribute("d",this._thermoArc(angle));arc?.setAttribute("visibility",angle<=-135+1e-7?"hidden":"visible");
+    }
+  }
+
+  _thermoMotionFrame(dial,now) {
+    if(dial.isConnected===false)return;
+    const motion=dial._thermoMotion;
+    if(!motion)return;
+    for(const kind of ["actual","target"]){
+      const m=motion[kind];if(!m)continue;
+      const t=Math.max(0,Math.min(1,(now-m.start)/m.duration));
+      const eased=t*t*(3-2*t);
+      this._thermoDrawMarker(dial,kind,m.from+(m.to-m.from)*eased);
+      if(t>=1)delete motion[kind];
+    }
+    if(motion.actual||motion.target)window.requestAnimationFrame(time=>this._thermoMotionFrame(dial,time));
+  }
+
+  _thermoAnimate(root,previous) {
+    if(!previous?.size||!this._thermoMotionEnabled())return;
+    const now=window.performance.now();
+    for(const dial of root?.querySelectorAll?.("[data-thermo-dial]")||[]){
+      const old=previous.get(dial.dataset.thermoDial);
+      if(!old||old.range!==[dial.getAttribute("aria-valuemin"),dial.getAttribute("aria-valuemax")].join("|"))continue;
+      const destinations={target:this._thermoMarkerAngle(dial.querySelector("[data-thermo-knob]")),actual:this._thermoMarkerAngle(dial.querySelector(".thermo-actual-dot"))};
+      const motion={};
+      for(const kind of ["actual","target"]){
+        const from=old[kind],to=destinations[kind];
+        if(from===null||to===null||Math.abs(from-to)<0.0001)continue;
+        const running=old.motion?.[kind];
+        // Unchanged destination: resume the same timeline on the replacement DOM.
+        motion[kind]=running&&Math.abs(running.to-to)<0.0001&&now<running.start+running.duration?running:{from,to,start:now,duration:650};
+      }
+      if(motion.actual||motion.target){dial._thermoMotion=motion;this._thermoMotionFrame(dial,now);}
+    }
+  }
+
   _thermoDrawing(c,value) {
     const angle=c.usable?this._thermoAngle(c,value):-135;
     const target=this._thermoPoint(angle),actual=c.usable&&c.actual!==null&&c.actual>=c.min&&c.actual<=c.max?this._thermoPoint(this._thermoAngle(c,c.actual)):null;
@@ -1220,6 +1286,7 @@ class VitodensCockpitPanel extends HTMLElement {
   }
 
   _thermoPreview(dial,c,value,preview) {
+    if(dial._thermoMotion)delete dial._thermoMotion.target;
     const angle=this._thermoAngle(c,value),p=this._thermoPoint(angle);
     const arc=dial.querySelector("[data-thermo-arc]"),knob=dial.querySelector("[data-thermo-knob]"),hit=dial.querySelector("[data-thermo-knob-hit]"),text=dial.querySelector("[data-thermo-value]"),status=dial.querySelector("[data-thermo-status]");
     arc?.setAttribute("d",this._thermoArc(angle));arc?.setAttribute("visibility",angle===-135?"hidden":"visible");
@@ -1811,10 +1878,12 @@ class VitodensCockpitPanel extends HTMLElement {
     const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
-    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.9.2</footer></div>';
+    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.9.3</footer></div>';
     const main=this.shadowRoot.querySelector("main.page");
+    const previousMarkers=samePage?this._thermoCapture(main):null;
     if(main){main.className=pageClass;if(samePage&&page==="overview")this._updateOverviewMarkup(main,markup);else main.innerHTML=markup;}
     else this.shadowRoot.innerHTML='<style>'+this._styles()+'</style><main class="'+pageClass+'">'+markup+'</main>';
+    this._thermoAnimate(this.shadowRoot.querySelector("main.page"),previousMarkers);
     this._renderedPage=page;
     this.scrollTop=scrollTop;
 
