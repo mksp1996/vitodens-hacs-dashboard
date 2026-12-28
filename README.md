@@ -1,12 +1,12 @@
 # Vitodens Cockpit – Home Assistant Integration
 
-**Version 2.10.1** · HACS Integration · eigener Sidebar-Eintrag
+**Version 2.12.0** · HACS Integration · eigener Sidebar-Eintrag
 
 Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Zusätzlich enthält die Integration eine eigenständige Lovelace-Karte für Thermostate.
 
 ## Installation / Update
 
-1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.10.1**.
+1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.12.0**.
 2. Home Assistant vollständig neu starten.
 3. Falls das Panel weiterhin leer bleibt: Browser hart neu laden (Strg+F5) bzw. App vollständig schließen und erneut öffnen.
 4. Einstellungen → Geräte & Dienste → Vitodens Cockpit prüfen, ob die Integration geladen ist.
@@ -30,7 +30,35 @@ display: both
 
 Bei abweichenden Entitäten können beispielsweise `room_entity: climate.raumthermostat`, `water_entity: climate.warmwasserthermostat`, `room_sensor: sensor.ist_raumtemperatur`, `water_sensor: sensor.warmwasserspeicher_temperatur`, `heating_mode_sensor`, `temperature_mode_sensor` und `water_status_sensor` in YAML angegeben werden. Bei expliziten Climate-Entitäten werden die zugehörigen optionalen Sensoren nur verwendet, wenn sie ebenfalls angegeben sind; sonst wird die Climate-Entität selbst verwendet.
 
-Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.10.1` hinzugefügt werden.
+Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.12.0` hinzugefügt werden.
+
+## Lovelace-Karten
+
+Ab 2.12.0 stehen vier zusätzliche Karten neben der Thermostatkarte zur Verfügung. Im Kartenwähler erscheinen **Vitodens Brenner**, **Vitodens Temperatur**, **Vitodens Zeitpläne** und **Vitodens Anlagenstatus**. Alle haben einen visuellen Editor (optionaler Titel, Entitätszuordnung bzw. Zeitprogramm). Die Karten sind unabhängig voneinander und können mehrfach verwendet werden.
+
+```yaml
+type: custom:vitodens-burner-card
+```
+Animierte Flamme, Brennerleistung und Kesseltemperatur. Optional: `burner_entity`, `power_entity`, `boiler_entity`, `connection_entity`, `fault_entity`, `status_entity`.
+
+```yaml
+type: custom:vitodens-temperature-card
+metric: flow
+```
+Temperaturarten: `outside`, `boiler`, `flow`, `room`, `dhw`, `dhwOutlet`, `exhaust`. Optional `entity` für einen anderen Temperatursensor. Die kleine Trendlinie zeigt nur seit Öffnen beobachtete Werte; per Klick öffnet sich die Recorder-Historie (24 Stunden Rohdaten, 7/30 Tage stündliche Langzeitstatistiken).
+
+```yaml
+type: custom:vitodens-schedule-card
+program: all
+```
+Vollständiges grafisches Wochenprogramm mit Entwürfen, Einzeichnen, Kopieren und bestätigtem Speichern. `program` kann auch `heating`, `hotwater` oder `circulation` sein. Bei einem festen Programm können optional `day_0` bis `day_6` als Text-Entitäten zugeordnet werden (Montag bis Sonntag).
+
+```yaml
+type: custom:vitodens-status-card
+```
+Nur lesender Anlagenstatus für Verbindung, Heizstatus, Fehler, Brenner, Pumpen und Frostschutz. Optional: `status_entity`, `connection_entity`, `fault_entity`, `burner_entity`, `internal_pump_entity`, `dhw_pump_entity`, `circulation_entity`, `frost_entity`.
+
+Alle neuen Karten unterstützen `title`. Ohne explizite Zuordnung gilt die vorhandene Cockpit-Entitätserkennung. Bei nicht verfügbaren Werten werden keine Ersatzmesswerte erfunden.
 
 ## Neu in 2.9.4
 

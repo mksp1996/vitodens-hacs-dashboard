@@ -1897,7 +1897,7 @@ class VitodensCockpitPanel extends HTMLElement {
     const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
-    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.10.1</footer></div>';
+    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.12.0</footer></div>';
     const main=this.shadowRoot.querySelector("main.page");
     const previousMarkers=samePage?this._thermoCapture(main):null;
     if(main){main.className=pageClass;if(samePage&&page==="overview")this._updateOverviewMarkup(main,markup);else main.innerHTML=markup;}
@@ -2205,6 +2205,269 @@ if(typeof window!=="undefined"){
   window.customCards=window.customCards||[];
   if(!window.customCards.some(card=>card.type==="vitodens-thermostat-card")){
     window.customCards.push({type:"vitodens-thermostat-card",name:"Vitodens Thermostate",description:"Hauptthermostat und Warmwasser mit animierten Ringen, Sollwerten und Temperaturverlauf.",preview:false,documentationURL:"https://github.com/mksp1996/vitodens-hacs-dashboard#lovelace-karte"});
+  }
+}
+
+// Additional Lovelace cards use the same live data, Recorder and schedule
+// routines as the cockpit, with independent state for each card instance.
+const VITODENS_TEMPERATURES={
+  outside:["Außentemperatur","weather-partly-cloudy","#478ed9"],
+  boiler:["Kesseltemperatur","fire","#e87945"],
+  flow:["Vorlauftemperatur","thermometer-lines","#e87945"],
+  room:["Raumtemperatur","home-thermometer-outline","#299c88"],
+  dhw:["Speichertemperatur","water-thermometer-outline","#478ed9"],
+  dhwOutlet:["Warmwasser-Austritt","water-percent","#478ed9"],
+  exhaust:["Abgastemperatur","thermometer","#e87945"]
+};
+const VITODENS_CARD_FIELDS={
+  burner:[["burner","Brennerstatus","binary_sensor"],["power","Brennerleistung","sensor"],["boiler","Kesseltemperatur","sensor"],["connection","Optolink-Verbindung","binary_sensor"],["fault","Heizungsstörung","binary_sensor"],["status","Heizstatus","sensor"]],
+  temperature:[["entity","Temperatursensor","sensor"]],
+  status:[["status","Heizstatus","sensor"],["connection","Optolink-Verbindung","binary_sensor"],["fault","Heizungsstörung","binary_sensor"],["burner","Brennerstatus","binary_sensor"],["internalPump","Interne Pumpe","binary_sensor"],["dhwPump","Speicherladepumpe","binary_sensor"],["circulation","Zirkulationspumpe","binary_sensor"],["frost","Frostschutz","binary_sensor"]],
+  schedule:[]
+};
+const VITODENS_PROGRAMS={all:"Alle Programme",heating:"Heizung",hotwater:"Warmwasser",circulation:"Zirkulation"};
+const VITODENS_DAYS=["Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag","Sonntag"];
+const VITODENS_EXTRA_CARDS={
+  burner:["vitodens-burner-card","Vitodens Brenner","Animierte Brennerflamme, Leistung und Kesseltemperatur."],
+  temperature:["vitodens-temperature-card","Vitodens Temperatur","Temperaturanzeige mit Recorder-Verlauf."],
+  schedule:["vitodens-schedule-card","Vitodens Zeitpläne","Interaktives Wochenprogramm für Heizung, Warmwasser und Zirkulation."],
+  status:["vitodens-status-card","Vitodens Anlagenstatus","Verbindung, Betriebszustand, Störungen und Pumpen."]
+};
+
+class VitodensExtraCard extends VitodensCockpitPanel {
+  static getStubConfig(){return {};}
+  static getConfigElement(){
+    const editor=document.createElement("vitodens-extra-card-editor");
+    editor.kind=this.kind;return editor;
+  }
+  get kind(){return this.constructor.kind;}
+  getCardSize(){return this.kind==="schedule"?12:this.kind==="status"?5:this.kind==="burner"?4:3;}
+  getGridOptions(){return {columns:this.kind==="schedule"?12:6,min_columns:this.kind==="schedule"?6:3,rows:"auto",min_rows:2};}
+
+  setConfig(config){
+    if(!config||typeof config!=="object")throw new Error("Konfiguration fehlt.");
+    const kind=this.kind, overrides={}, metric=config.metric??"outside", program=config.program??"all";
+    if(kind==="temperature"&&!Object.hasOwn(VITODENS_TEMPERATURES,metric))throw new Error("Unbekannte Temperaturart.");
+    if(kind==="schedule"&&!Object.hasOwn(VITODENS_PROGRAMS,program))throw new Error("Unbekanntes Wochenprogramm.");
+    const fields=[...VITODENS_CARD_FIELDS[kind]];
+    if(kind==="schedule"&&program!=="all")VITODENS_DAYS.forEach((day,i)=>fields.push(["day_"+i,day,"text"]));
+    for(const [key,label,domain] of fields){
+      const option=vitodensExtraOption(kind,key);
+      const id=config[option];
+      if(id===undefined||id===null||id==="")continue;
+      if(typeof id!=="string"||!new RegExp("^"+domain+"\\.[a-z0-9_]+$").test(id))throw new Error(label+": "+domain+"-Entität erforderlich.");
+      overrides[kind==="temperature"?metric:key]=id;
+    }
+    if(kind==="schedule"&&new Set(Object.values(overrides)).size!==Object.values(overrides).length)throw new Error("Eine Zeitplan-Entität darf nur einem Tag zugeordnet werden.");
+    const title=typeof config.title==="string"?config.title.trim():"";
+    const next={metric,program,overrides,title};
+    if(JSON.stringify(next)===JSON.stringify(this._extraConfig))return;
+    if(this._weekSaving||Object.keys(this._schedulePending).length)throw new Error("Bitte warte, bis die Zeitplan-Speicherung beendet ist.");
+    this._closeExtraHistory();this._history={};this._last={};this._historyCache.clear();
+    this._scheduleDraft={};this._scheduleStatus={};this._weekSelected=null;this._weekCopyTargets=[];this._weekMessage="";this._weekTool="move";
+    this._extraConfig=next;
+    if(kind==="schedule")this._scheduleType=program==="all"?"heating":program;
+    this._render();
+  }
+
+  _resolvedId(key){
+    const map=this._extraConfig?.overrides;
+    return map&&Object.hasOwn(map,key)?map[key]:super._resolvedId(key);
+  }
+  _scheduleEntity(type,index){
+    const c=this._extraConfig;
+    if(this.kind!=="schedule"||!c||c.program==="all"||c.program!==type)return super._scheduleEntity(type,index);
+    const explicit=c.overrides["day_"+index];
+    if(explicit)return explicit;
+    const auto=super._scheduleEntity(type,index);
+    return auto&&Object.values(c.overrides).includes(auto)?undefined:auto;
+  }
+  async _weekSaveDay(index,type=this._scheduleType){
+    // Leaving the card must not initiate further writes in a multi-day batch.
+    if(this.isConnected===false)return false;
+    return super._weekSaveDay(index,type);
+  }
+  _closeExtraHistory(){
+    this._activeHistory=null;this._historyRenderQueued=false;
+    if(this._historyKeyHandler){document.removeEventListener("keydown",this._historyKeyHandler);this._historyKeyHandler=null;}
+    this.shadowRoot?.querySelector(".history-backdrop")?.remove();
+  }
+  connectedCallback(){
+    super.connectedCallback();
+    if(this.kind==="schedule"&&!this._extraClock)this._extraClock=setInterval(()=>this._render(),30000);
+    this._render();
+  }
+  disconnectedCallback(){
+    super.disconnectedCallback();this._closeExtraHistory();clearInterval(this._extraClock);this._extraClock=null;
+  }
+  set hass(hass){
+    this._hass=hass;
+    if(this.kind==="temperature"&&this._extraConfig){
+      const key=this._extraConfig.metric, raw=this._state(key,""),v=raw===""?NaN:Number(raw);
+      if(Number.isFinite(v)&&this._last[key]!==v){const data=this._history[key]??=[];data.push({value:v,at:Date.now()});if(data.length>180)data.shift();this._last[key]=v;}
+    }
+    if(this.kind==="schedule")this._weekReconcile();
+    this._render();
+  }
+  get hass(){return this._hass;}
+
+  _burnerMarkup(){
+    const connected=this._state("connection",""),burner=this._state("burner",""),fault=this._state("fault","");
+    const active=burner==="on"&&connected!=="off";
+    const status=connected==="off"?"Verbindung getrennt":active?"Brenner läuft":burner==="off"?"Leerlauf":"Brennerstatus unbekannt";
+    const sub=connected==="off"?"Brennerstatus nicht bestätigt":this._state("status",active?"Heizbetrieb":burner==="off"?"Brenner in Bereitschaft":"Nicht verfügbar");
+    const boiler=this._number("boiler"),unit=this._escape(this._unit("boiler","°C"));
+    const faultLabel=connected==="off"?"Störungsstatus unbekannt":fault==="on"?"Störung erkannt":fault==="off"?"Keine Störung":"Störungsstatus unbekannt";
+    return '<div class="shell"><section class="hero'+(active?' burner-active':'')+'"><div><div class="hero-kicker">'+this._icon("fire")+' '+this._escape(this._extraConfig.title||"Brenner")+'</div><h2>'+status+'</h2><p>'+this._escape(sub)+'</p><span class="hero-chip '+(fault==="on"&&connected!=="off"?"fault":"")+'"><i></i>'+faultLabel+'</span></div>'+this._heroFlame(active,connected,burner)+'<div class="hero-reading"><span>Kesseltemperatur</span><strong>'+(connected==="off"?"—":boiler)+'<small> '+unit+'</small></strong><div class="hero-meter"><span style="width:'+(connected==="off"?0:Math.max(0,Math.min(100,Number(this._state("boiler","0"))||0)))+'%"></span></div></div></section></div>';
+  }
+  _temperatureMarkup(){
+    const key=this._extraConfig.metric,[label,icon,color]=VITODENS_TEMPERATURES[key];
+    const title=this._extraConfig.title||label;
+    // The title is used in both HTML text and a quoted attribute.
+    const metric=this._metric(this._escape(title),key,icon,color,"°C");
+    return '<div class="temp-card">'+metric+'<p class="extra-caption">Mini-Verlauf seit Öffnen der Karte · Tippen für Recorder-Verlauf</p></div>';
+  }
+  _statusMarkup(){
+    const offline=this._state("connection","")==="off";
+    const row=(title,key,fault=false)=>offline&&key!=="connection"?'<div class="control"><span>'+title+'</span><span class="pill neutral"><i></i>Nicht bestätigt</span></div>':this._statusRow(title,key,fault);
+    return '<section class="panel status-panel"><h2>'+this._escape(this._extraConfig.title||"Anlagenstatus")+'</h2>'+row("Optolink-Verbindung","connection")+ (offline?'<div class="control"><span>Heizstatus</span><strong>Nicht bestätigt</strong></div>':this._reading("Heizstatus","status"))+row("Störung","fault",true)+row("Brenner","burner")+row("Interne Pumpe","internalPump")+row("Speicherladepumpe","dhwPump")+row("Zirkulationspumpe","circulation")+row("Frostschutz","frost")+'</section>';
+  }
+  _extraMarkup(){
+    if(this.kind==="burner")return this._burnerMarkup();
+    if(this.kind==="temperature")return this._temperatureMarkup();
+    if(this.kind==="status")return this._statusMarkup();
+    const label=this._extraConfig.title||(this._extraConfig.program!=="all"?VITODENS_PROGRAMS[this._extraConfig.program]+" · Wochenprogramm":"");
+    return (label?'<h2 class="extra-title">'+this._escape(label)+'</h2>':"")+this._scheduleCard();
+  }
+  _styles(){return super._styles()+`
+    :host{height:auto;max-height:none;overflow:visible;display:block;touch-action:pan-y pinch-zoom}
+    .page.extra-card{min-height:0;padding:0;background:transparent;container-type:inline-size}
+    .extra-card .shell{max-width:none}.extra-card .hero{margin:0;padding:18px;grid-template-columns:minmax(0,1fr) minmax(85px,120px);gap:10px;min-width:0}
+    .extra-card .hero h2{font-size:clamp(22px,6cqi,31px);overflow-wrap:anywhere}
+    .extra-card .hero-chip{white-space:normal}.extra-card .hero-flame-stage{height:94px}.extra-card .hero-flame-flicker{width:85px;height:85px}.extra-card .hero-flame-outer ha-icon{--mdc-icon-size:85px}.extra-card .hero-flame-core ha-icon{--mdc-icon-size:42px}
+    .extra-card .hero-reading{grid-column:1/-1;border-left:0;border-top:1px solid #ffffff33;padding:12px 0 0}.extra-card .hero-reading strong{font-size:clamp(28px,10cqi,44px)}
+    .extra-card .temp-card{background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden;padding:0 0 10px}
+    .extra-card .temp-card .metric{display:flex;width:100%;border:0;box-shadow:none;background:var(--surface);min-height:110px}
+    .extra-card .metric-value{font-size:clamp(25px,11cqi,40px)}.extra-caption{margin:0 14px;color:var(--muted);font-size:11px;line-height:1.35}
+    .extra-card .status-panel{margin:0;padding:16px}.extra-card .status-panel .control{gap:8px;flex-wrap:wrap}
+    .extra-card .extra-title{margin:0 0 8px;padding:8px 12px;font-size:16px;color:var(--ink);background:var(--surface);border-radius:12px}
+    .extra-card.fixed-program .week-tabs{display:none}
+    .extra-card .week-shell .panel{margin:0}.extra-card .week-edit-grid{grid-template-columns:1fr}
+    @container(max-width:850px){.extra-card .week-header{align-items:flex-start;flex-direction:column;gap:8px}.extra-card .week-tabs{justify-content:flex-start}.extra-card .week-axis,.extra-card .week-row{grid-template-columns:70px minmax(0,1fr) 86px;gap:7px}.extra-card .week-day{font-size:11px}}
+    @container(max-width:520px){.extra-card .week-overview{padding:10px}.extra-card .week-axis,.extra-card .week-row{grid-template-columns:30px minmax(0,1fr) 61px;gap:5px}.extra-card .week-day{padding:4px 0}.extra-card .week-day-long{display:none}.extra-card .week-day-short{display:block}.extra-card .week-row-status{font-size:9px}.extra-card .week-block span{display:none}.extra-card .week-axis>div{font-size:9px}.extra-card .week-footer{flex-direction:column;align-items:stretch}.extra-card .week-tabs{width:100%;flex-wrap:wrap}.extra-card .week-tab{font-size:11px;padding:8px}.extra-card .week-editor-head{flex-wrap:wrap}.extra-card .week-slot{grid-template-columns:16px minmax(0,1fr) minmax(0,1fr) 34px;gap:5px}.extra-card .week-slot input{padding:6px;font-size:13px}.extra-card .week-legend{font-size:10px}}
+  `;}
+  _render(){
+    if(!this._extraConfig||!this._hass||!this.shadowRoot||this.isConnected===false)return;
+    if(this._weekDrag||(!this._forceRender&&(this._scrollBusy()||this._activeHistory||this.shadowRoot.activeElement?.matches?.("[data-schedule-input]")))){this._scrollRenderQueued=true;return;}
+    const markup=this._extraMarkup(),cls="page extra-card"+(this._isDark()?" dark":"")+(this.kind==="schedule"&&this._extraConfig.program!=="all"?" fixed-program":"");
+    let main=this.shadowRoot.querySelector("main.page");
+    this._scrollRenderQueued=false;
+    if(main&&main._extraMarkup===markup&&main.className===cls)return;
+    if(!main){this.shadowRoot.innerHTML='<style>'+this._styles()+'</style><main class="'+cls+'"></main>';main=this.shadowRoot.querySelector("main.page");}
+    main.className=cls;
+    if(this.kind==="burner"&&main._extraTitle===this._extraConfig.title)this._updateOverviewMarkup(main,markup);else main.innerHTML=markup;
+    main._extraTitle=this._extraConfig.title;
+    main._extraMarkup=markup;
+    if(this.kind==="schedule"){
+      this._bindWeek();
+      main.querySelectorAll("[data-schedule-input]").forEach(input=>input.addEventListener("blur",()=>{if(this._scrollRenderQueued)setTimeout(()=>this._render(),0);}));
+    }
+    main.querySelectorAll("[data-history-key]").forEach(item=>item.addEventListener("click",()=>this._openHistory(item.dataset.historyKey,item.dataset.historyTitle,item.dataset.historyColor)));
+  }
+}
+
+class VitodensBurnerCard extends VitodensExtraCard {static kind="burner";}
+class VitodensTemperatureCard extends VitodensExtraCard {static kind="temperature";static getStubConfig(){return {metric:"outside"};}}
+class VitodensScheduleCard extends VitodensExtraCard {static kind="schedule";static getStubConfig(){return {program:"all"};}}
+class VitodensStatusCard extends VitodensExtraCard {static kind="status";}
+
+const vitodensExtraOption=(kind,key)=>kind==="temperature"?"entity":kind==="schedule"?key:key.replace(/[A-Z]/g,m=>"_"+m.toLowerCase())+"_entity";
+class VitodensExtraEditor extends VitodensThermostatEditor {
+  _update(key,value){
+    const c=this._config;
+    if(key==="metric"&&!Object.hasOwn(VITODENS_TEMPERATURES,value))return;
+    if(key==="program"&&!Object.hasOwn(VITODENS_PROGRAMS,value))return;
+    if(!["metric","program","title"].includes(key)){
+      const f=this._fields.get(key);
+      if(!f||value&&!(typeof value==="string"&&new RegExp("^"+f.domain+"\\.[a-z0-9_]+$").test(value)))return;
+    }
+    const current=c[key]??(key==="metric"?"outside":key==="program"?"all":"");
+    if((value||"")===current)return;
+    const next={...c};
+    if(value)next[key]=value;else delete next[key];
+    // Avoid reusing a manually selected sensor for a different measurement or day.
+    if(key==="metric")delete next.entity;
+    if(key==="program")for(let i=0;i<7;i++)delete next["day_"+i];
+    this._config=next;this._render();
+    this.dispatchEvent(new CustomEvent("config-changed",{detail:{config:{...next}},bubbles:true,composed:true}));
+  }
+  _render(){
+    if(!this.kind||!this.shadowRoot)return;
+    if(!this._built){
+      this.shadowRoot.innerHTML=`
+        <style>
+          :host{display:block;color:var(--primary-text-color);font-family:inherit}
+          *{box-sizing:border-box}.editor{display:grid;gap:14px;padding:4px 0}
+          .field{display:grid;gap:6px;min-width:0}label{font-size:13px;font-weight:600}
+          select,input{font:inherit;color:var(--primary-text-color);background:var(--card-background-color,var(--primary-background-color,#fff));border:1px solid var(--divider-color,#aaa);border-radius:8px;min-height:44px;width:100%;padding:8px 10px}
+          select:focus-visible,input:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}
+          small,.hint{color:var(--secondary-text-color);font-size:12px;line-height:1.45;margin:0}
+          small:empty{display:none}section{display:grid;gap:12px;padding:14px;border:1px solid var(--divider-color,#ddd);border-radius:12px}
+          [hidden]{display:none!important}h3{margin:0;font-size:15px}ha-entity-picker{display:block;width:100%;min-width:0}
+        </style>
+        <div class="editor">
+          <div class="field"><label for="extra-title">Titel (optional)</label><input id="extra-title" type="text" placeholder="Standardtitel"></div>
+          <div id="choice-row" class="field" hidden><label id="choice-label" for="extra-choice"></label><select id="extra-choice"></select></div>
+          <p class="hint" id="extra-hint">Ohne manuelle Auswahl werden die passenden Vitodens-Entitäten automatisch gesucht.</p>
+          <section id="extra-fields"><h3>Entitäten</h3></section>
+        </div>`;
+      const root=this.shadowRoot,el=id=>root.getElementById(id);
+      this._title=el("extra-title");this._choice=el("extra-choice");this._group=el("extra-fields");this._hint=el("extra-hint");
+      this._title.addEventListener("change",()=>this._update("title",this._title.value.trim()));
+      const choices=this.kind==="temperature"?Object.entries(VITODENS_TEMPERATURES).map(([v,[label]])=>[v,label]):this.kind==="schedule"?Object.entries(VITODENS_PROGRAMS):[];
+      if(choices.length){
+        el("choice-row").hidden=false;
+        el("choice-label").textContent=this.kind==="temperature"?"Temperaturart":"Wochenprogramm";
+        for(const [v,label] of choices){const option=document.createElement("option");option.value=v;option.textContent=label;this._choice.append(option);}
+        this._choice.addEventListener("change",()=>this._update(this.kind==="temperature"?"metric":"program",this._choice.value));
+      }
+      const fields=[...VITODENS_CARD_FIELDS[this.kind]];
+      if(this.kind==="schedule")VITODENS_DAYS.forEach((day,i)=>fields.push(["day_"+i,day,"text"]));
+      for(const [key,label,domain] of fields)this._makeField(this._group,vitodensExtraOption(this.kind,key),label,domain);
+      this._built=true;
+    }
+    if(this.shadowRoot.activeElement!==this._title&&this._title.value!==(this._config.title||""))this._title.value=this._config.title||"";
+    const choice=this.kind==="temperature"?this._config.metric??"outside":this._config.program??"all";
+    if(this._choice.value!==choice)this._choice.value=choice;
+    this._group.hidden=this.kind==="schedule"&&choice==="all";
+    this._hint.textContent=this.kind==="schedule"?"Automatische Zuordnung für alle Programme. Wähle ein einzelnes Programm, um die Tages-Entitäten manuell zuzuordnen. Beim Programmwechsel werden manuelle Tages-Zuordnungen zurückgesetzt.":this.kind==="temperature"?"Die Temperaturart bestimmt die automatische Zuordnung. Beim Wechsel wird eine manuell gewählte Entität zurückgesetzt.":"Ohne manuelle Auswahl werden die passenden Vitodens-Entitäten automatisch gesucht.";
+    const lists=new Map();
+    for(const [key,field] of this._fields){
+      const {control,domain,hint,picker}=field,value=this._config[key]||"";
+      hint.textContent=value?"":"Automatisch erkennen";
+      if(picker){if(this._hass)control.hass=this._hass;if((control.value||"")!==value)control.value=value;continue;}
+      if(!lists.has(domain))lists.set(domain,this._choices(domain));
+      const rows=lists.get(domain),missing=value&&!rows.some(([id])=>id===value)?value:"";
+      const signature=JSON.stringify([missing,rows]);
+      if(field.signature!==signature){
+        const option=(id,label)=>{const node=document.createElement("option");node.value=id;node.textContent=label;return node;};
+        const options=[option("","Automatisch erkennen")];
+        if(missing)options.push(option(missing,missing+" (nicht verfügbar)"));
+        for(const [id,name] of rows)options.push(option(id,name===id?id:name+" · "+id));
+        control.replaceChildren(...options);field.signature=signature;
+      }
+      if(control.value!==value)control.value=value;
+    }
+  }
+}
+
+if(!customElements.get("vitodens-extra-card-editor"))customElements.define("vitodens-extra-card-editor",VitodensExtraEditor);
+for(const [kind,Card] of Object.entries({burner:VitodensBurnerCard,temperature:VitodensTemperatureCard,schedule:VitodensScheduleCard,status:VitodensStatusCard})){
+  const [type,name,description]=VITODENS_EXTRA_CARDS[kind];
+  if(!customElements.get(type))customElements.define(type,Card);
+  if(typeof window!=="undefined"){
+    window.customCards=window.customCards||[];
+    if(!window.customCards.some(card=>card.type===type))window.customCards.push({type,name,description,preview:false,documentationURL:"https://github.com/mksp1996/vitodens-hacs-dashboard#lovelace-karten"});
   }
 }
 
