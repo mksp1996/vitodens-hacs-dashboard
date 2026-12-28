@@ -1,12 +1,12 @@
 # Vitodens Cockpit – Home Assistant Integration
 
-**Version 2.10.0** · HACS Integration · eigener Sidebar-Eintrag
+**Version 2.10.1** · HACS Integration · eigener Sidebar-Eintrag
 
 Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Zusätzlich enthält die Integration eine eigenständige Lovelace-Karte für Thermostate.
 
 ## Installation / Update
 
-1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.10.0**.
+1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.10.1**.
 2. Home Assistant vollständig neu starten.
 3. Falls das Panel weiterhin leer bleibt: Browser hart neu laden (Strg+F5) bzw. App vollständig schließen und erneut öffnen.
 4. Einstellungen → Geräte & Dienste → Vitodens Cockpit prüfen, ob die Integration geladen ist.
@@ -16,6 +16,8 @@ Bei einer Neuinstallation: HACS → Integrationen → ⋮ → Benutzerdefinierte
 ## Lovelace-Karte
 
 Ab Version 2.10.0 kann die Karte **Vitodens Thermostate** direkt in jedem Dashboard eingebunden werden. Die Integration lädt das Kartenmodul automatisch. Nach dem Update Home Assistant neu starten und das Frontend neu laden. Im Dashboard: Bearbeiten → Karte hinzufügen → Vitodens Thermostate.
+
+Seit Version 2.10.1 steht ein visueller Editor bereit: Anzeigenmodus (beide, Heizung oder Warmwasser), Thermostat-Entitäten und optionale Sensoren können direkt ausgewählt werden. Leere Felder behalten die automatische Zuordnung beziehungsweise die Werte des ausdrücklich ausgewählten Thermostats bei. Der Editor ändert nur die Kartenkonfiguration, keine Heizungswerte.
 
 Alternativ als manuelle Karte:
 
@@ -28,7 +30,7 @@ display: both
 
 Bei abweichenden Entitäten können beispielsweise `room_entity: climate.raumthermostat`, `water_entity: climate.warmwasserthermostat`, `room_sensor: sensor.ist_raumtemperatur`, `water_sensor: sensor.warmwasserspeicher_temperatur`, `heating_mode_sensor`, `temperature_mode_sensor` und `water_status_sensor` in YAML angegeben werden. Bei expliziten Climate-Entitäten werden die zugehörigen optionalen Sensoren nur verwendet, wenn sie ebenfalls angegeben sind; sonst wird die Climate-Entität selbst verwendet.
 
-Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.10.0` hinzugefügt werden.
+Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.10.1` hinzugefügt werden.
 
 ## Neu in 2.9.4
 

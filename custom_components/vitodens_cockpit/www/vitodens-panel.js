@@ -1897,7 +1897,7 @@ class VitodensCockpitPanel extends HTMLElement {
     const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
-    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.10.0</footer></div>';
+    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>Live-Daten · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.10.1</footer></div>';
     const main=this.shadowRoot.querySelector("main.page");
     const previousMarkers=samePage?this._thermoCapture(main):null;
     if(main){main.className=pageClass;if(samePage&&page==="overview")this._updateOverviewMarkup(main,markup);else main.innerHTML=markup;}
@@ -1965,6 +1965,7 @@ class VitodensCockpitPanel extends HTMLElement {
 // recorder implementation so that both views stay in sync without duplicated logic.
 class VitodensThermostatCard extends VitodensCockpitPanel {
   static getStubConfig() { return {display:"both"}; }
+  static getConfigElement() { return document.createElement("vitodens-thermostat-card-editor"); }
 
   setConfig(config) {
     if(!config || typeof config!=="object")throw new Error("Konfiguration fehlt.");
@@ -2057,6 +2058,144 @@ class VitodensThermostatCard extends VitodensCockpitPanel {
     this._thermoReturnFocus=null;
     if(key)[...main.querySelectorAll(selector)].find(e=>(e.dataset.thermoOpen||e.dataset.thermoDial)===key)?.focus({preventScroll:true});
   }
+}
+
+// Standalone visual Lovelace editor. Uses HA's searchable entity picker when
+// available and a native select as a dependency-free fallback.
+class VitodensThermostatEditor extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({mode:"open"});
+    this._config={};
+    this._fields=new Map();
+  }
+
+  setConfig(config) {
+    this._config={...config};
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass=hass;
+    this._render();
+  }
+  get hass() { return this._hass; }
+  connectedCallback() { this._render(); }
+
+  _update(key,value) {
+    if(key==="display"&&!["both","room","water"].includes(value))return;
+    if(key!=="display"){
+      const field=this._fields.get(key);
+      if(!field||value&&!(typeof value==="string"&&new RegExp("^"+field.domain+"\\.[a-z0-9_]+$").test(value)))return;
+    }
+    const current=this._config[key]??(key==="display"?"both":"");
+    if((value||"")===current)return;
+    const next={...this._config};
+    if(value)next[key]=value;else delete next[key];
+    this._config=next;
+    this._render();
+    this.dispatchEvent(new CustomEvent("config-changed",{detail:{config:{...next}},bubbles:true,composed:true}));
+  }
+
+  _makeField(group,key,label,domain) {
+    const row=document.createElement("div");row.className="field";
+    const caption=document.createElement("label");caption.textContent=label;
+    const id="vitodens-"+key;caption.htmlFor=id;
+    const picker=!!customElements.get("ha-entity-picker");
+    const control=document.createElement(picker?"ha-entity-picker":"select");control.id=id;
+    const hint=document.createElement("small");
+    if(picker){
+      control.label=label;control.includeDomains=[domain];control.showEntityId=true;
+      control.placeholder="Automatisch";control.setAttribute("aria-label",label);
+      // The HA picker supplies its own visible label.
+      caption.hidden=true;
+      control.addEventListener("value-changed",e=>{e.stopPropagation();this._update(key,e.detail?.value??"");});
+    }else{
+      control.addEventListener("change",()=>this._update(key,control.value));
+    }
+    row.append(caption,control,hint);
+    group.append(row);this._fields.set(key,{control,hint,picker,domain,signature:null});
+  }
+
+  _choices(domain) {
+    return Object.entries(this._hass?.states||{}).filter(([id])=>id.startsWith(domain+"."))
+      .map(([id,state])=>[id,String(state.attributes?.friendly_name||id)])
+      .sort((a,b)=>a[1].localeCompare(b[1],"de")||a[0].localeCompare(b[0]));
+  }
+
+  _render() {
+    if(!this.shadowRoot)return;
+    if(!this._built){
+      this.shadowRoot.innerHTML=`
+        <style>
+          :host{display:block;color:var(--primary-text-color);font-family:inherit}
+          *{box-sizing:border-box}
+          .editor{display:grid;gap:14px;padding:4px 0}
+          .field{display:grid;gap:6px;min-width:0}
+          label{font-size:13px;font-weight:600;color:var(--primary-text-color)}
+          select{font:inherit;color:var(--primary-text-color);background:var(--card-background-color,var(--primary-background-color,#fff));border:1px solid var(--divider-color,#aaa);border-radius:8px;min-height:44px;width:100%;padding:8px 10px}
+          select:focus-visible,summary:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}
+          small,.hint{color:var(--secondary-text-color);font-size:12px;line-height:1.45;margin:0}
+          small:empty{display:none}
+          section{display:grid;gap:12px;padding:14px;border:1px solid var(--divider-color,#ddd);border-radius:12px}
+          section[hidden],label[hidden]{display:none}
+          h3{margin:0;font-size:15px}
+          details{border-top:1px solid var(--divider-color,#ddd);padding-top:10px}
+          summary{cursor:pointer;color:var(--primary-text-color);font-size:13px;font-weight:600;min-height:32px}
+          .advanced{display:grid;gap:12px;padding-top:8px}
+          ha-entity-picker{display:block;width:100%;min-width:0}
+        </style>
+        <div class="editor">
+          <div class="field"><label for="vitodens-display">Thermostate anzeigen</label><select id="vitodens-display"><option value="both">Hauptthermostat und Warmwasser</option><option value="room">Nur Hauptthermostat</option><option value="water">Nur Warmwasser</option></select></div>
+          <p class="hint">Ohne manuelle Auswahl werden die passenden Vitodens-Entitäten automatisch gesucht.</p>
+          <section id="room"><h3>Hauptthermostat</h3><div id="room-main" class="field"></div><details><summary>Optionale Sensoren</summary><div id="room-advanced" class="advanced"></div></details></section>
+          <section id="water"><h3>Warmwasser</h3><div id="water-main" class="field"></div><details><summary>Optionale Sensoren</summary><div id="water-advanced" class="advanced"></div></details></section>
+        </div>`;
+      const root=this.shadowRoot, el=id=>root.getElementById(id);
+      this._display=el("vitodens-display");this._room=el("room");this._water=el("water");
+      this._display.addEventListener("change",()=>this._update("display",this._display.value));
+      this._makeField(el("room-main"),"room_entity","Raumthermostat","climate");
+      this._makeField(el("room-advanced"),"room_sensor","Raumtemperatur (Istwert)","sensor");
+      this._makeField(el("room-advanced"),"heating_mode_sensor","Heizungsbetriebsart","sensor");
+      this._makeField(el("room-advanced"),"temperature_mode_sensor","Aktueller Temperaturmodus","sensor");
+      this._makeField(el("water-main"),"water_entity","Warmwasserthermostat","climate");
+      this._makeField(el("water-advanced"),"water_sensor","Speichertemperatur (Istwert)","sensor");
+      this._makeField(el("water-advanced"),"water_status_sensor","Warmwasserbereitung (Status)","sensor");
+      this._built=true;
+    }
+    const display=this._config.display??"both";
+    if(this._display.value!==display)this._display.value=display;
+    this._room.hidden=display==="water";this._water.hidden=display==="room";
+    const choices=new Map();
+    for(const [key,field] of this._fields){
+      const {control,domain,hint,picker}=field;
+      const value=this._config[key]||"";
+      const explicit=key.startsWith("room_")||key==="heating_mode_sensor"||key==="temperature_mode_sensor"?this._config.room_entity:this._config.water_entity;
+      const autoLabel=domain==="climate"||!explicit?"Automatisch erkennen":"Climate-Werte verwenden (kein separater Sensor)";
+      hint.textContent=value?"":autoLabel;
+      if(picker){
+        if(this._hass)control.hass=this._hass;control.placeholder=autoLabel;
+        if((control.value||"")!==value)control.value=value;
+        continue;
+      }
+      if(!choices.has(domain))choices.set(domain,this._choices(domain));
+      const rows=choices.get(domain);
+      const missing=value&&!rows.some(([id])=>id===value)?value:"";
+      const signature=JSON.stringify([autoLabel,missing,rows]);
+      if(field.signature!==signature){
+        const option=(id,label)=>{const node=document.createElement("option");node.value=id;node.textContent=label;return node;};
+        const options=[option("",autoLabel)];
+        if(missing)options.push(option(missing,missing+" (nicht verfügbar)"));
+        for(const [id,name] of rows)options.push(option(id,name===id?id:name+" · "+id));
+        control.replaceChildren(...options);field.signature=signature;
+      }
+      if(control.value!==value)control.value=value;
+    }
+  }
+}
+
+if(!customElements.get("vitodens-thermostat-card-editor")){
+  customElements.define("vitodens-thermostat-card-editor",VitodensThermostatEditor);
 }
 
 if (!customElements.get("vitodens-thermostat-card")) {
