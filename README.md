@@ -1,12 +1,12 @@
 # Vitodens Cockpit – Home Assistant Integration
 
-**Version 2.14.0** · HACS Integration · eigener Sidebar-Eintrag
+**Version 2.14.1** · HACS Integration · eigener Sidebar-Eintrag
 
 Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Zusätzlich enthält die Integration eine eigenständige Lovelace-Karte für Thermostate.
 
 ## Installation / Update
 
-1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.14.0**.
+1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.14.1**.
 2. Home Assistant vollständig neu starten.
 3. Falls das Panel weiterhin leer bleibt: Browser hart neu laden (Strg+F5) bzw. App vollständig schließen und erneut öffnen.
 4. Einstellungen → Geräte & Dienste → Vitodens Cockpit prüfen, ob die Integration geladen ist.
@@ -30,7 +30,7 @@ display: both
 
 Bei abweichenden Entitäten können beispielsweise `room_entity: climate.raumthermostat`, `water_entity: climate.warmwasserthermostat`, `room_sensor: sensor.ist_raumtemperatur`, `water_sensor: sensor.warmwasserspeicher_temperatur`, `heating_mode_sensor`, `temperature_mode_sensor` und `water_status_sensor` in YAML angegeben werden. Bei expliziten Climate-Entitäten werden die zugehörigen optionalen Sensoren nur verwendet, wenn sie ebenfalls angegeben sind; sonst wird die Climate-Entität selbst verwendet.
 
-Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.14.0` hinzugefügt werden.
+Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.14.1` hinzugefügt werden.
 
 ## Lovelace-Karten
 
@@ -62,14 +62,15 @@ Alle neuen Karten unterstützen `title`. Ohne explizite Zuordnung gilt die vorha
 
 ## Verbrauch (neu in 2.14.0)
 
-Der neue Tab **Verbrauch** und die Karte **Vitodens Verbrauch** zeigen die Differenzen der von Home Assistant Recorder gespeicherten, rücksetzungsbereinigten Statistik-Summen eines ausgewählten Verbrauchszählers.
+Der neue Tab **Verbrauch** und die Karte **Vitodens Verbrauch** zeigen den Verbrauch eines ausgewählten Verbrauchszählers aus der Home-Assistant-Recorder-Historie (24 Stunden) bzw. den rücksetzungsbereinigten Statistik-Summen (längere Zeiträume).
 
-- 24 abgeschlossene Stunden, 7 oder 30 abgeschlossene Kalendertage, 12 abgeschlossene Kalendermonate; ausschließlich Langzeitstatistik. Zeitgrenzen nutzen die Home-Assistant-Zeitzone.
-- Balkendiagramm mit Einheit, Datum/Uhrzeit und Einzelwerten. Fehlende Intervalle bleiben grau; Teilverbrauch wird ausdrücklich gekennzeichnet.
+- **24 Stunden:** rollierender Zeitraum bis zum Abrufzeitpunkt; normale Recorder-Sensorhistorie (keine Langzeit- oder Kurzzeitstatistik), Verbrauch aus aufgezeichneten Zählerdifferenzen in Stundenbalken. Die vorausgehenden 24 Stunden werden für den Vergleich mit abgerufen. Bei unvollständiger Historie, unbekanntem Zustand oder nicht eindeutig nachvollziehbarem Zählersprung werden die betroffenen Stunden als Teilwerte markiert oder ausgelassen. Automatischer Neuabruf beim Wechsel des 5-Minuten-Zeitfensters mit der nächsten Frontend-Aktualisierung; manuelle Aktualisierung jederzeit.
+- **7 oder 30 Tage, 12 Monate:** ausschließlich Langzeitstatistik abgeschlossener Kalendertage bzw. -monate. Zeitgrenzen nutzen die Home-Assistant-Zeitzone.
+- Balkendiagramm mit Einheit, Datum/Uhrzeit und Einzelwerten. Fehlende Intervalle bleiben grau; Teilverbrauch wird ausdrücklich gekennzeichnet (24 h: orangefarbene Teilbalken).
 - Vergleich zum vorhergehenden gleich langen Zeitraum (nur bei vollständigen Intervallen und positivem Vergleichswert).
 - Zähler in m³, Wh, kWh oder MWh mit `state_class: total` oder `total_increasing`; automatische Auswahl nur bei genau einem erkannten Gaszähler, sonst manuelle Auswahl. Bei getrennten Heizungs-/Warmwasserzählern kann je eine Karte zugeordnet werden. Keine Schätzung aus Brennerleistung.
 - Für m³ optional den Umrechnungsfaktor in kWh/m³ aus der Gasabrechnung angeben. Arbeitspreis in €/kWh ist optional; Kosten sind Schätzungen ohne Grundpreis. Zählerauswahl und Tarife werden lokal im Browser je Home-Assistant-Benutzer gespeichert, Tarife je Zähler.
-- Ein vorheriges Statistikintervall wird als Ausgangswert benötigt; keine erfundenen Nullwerte. Fehlende Einzelstunden innerhalb einer von Recorder aggregierten Tages-/Monatsstatistik sind nicht separat erkennbar.
+- Für Langzeitstatistiken wird ein vorheriges Statistikintervall als Ausgangswert benötigt; keine erfundenen Nullwerte. Fehlende Einzelstunden innerhalb einer von Recorder aggregierten Tages-/Monatsstatistik sind nicht separat erkennbar.
 
 ```yaml
 type: custom:vitodens-consumption-card

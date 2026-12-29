@@ -1742,8 +1742,8 @@ class VitodensCockpitPanel extends HTMLElement {
     return '<section class="panel schema-panel">'+top+warning+'<div class="heater-layout">'+this._heaterVisual()+'<div class="heater-live">'+boiler+heat+water+'</div></div></section>';
   }
 
-  // Consumption is derived exclusively from Recorder's reset-adjusted cumulative
-  // sums, not the current meter state or the boiler's modulation percentage.
+  // Consumption uses recorded meter changes for 24 hours and reset-adjusted
+  // cumulative Recorder sums for longer periods, never burner-power estimates.
   _consumptionMeters(){
     return Object.entries(this._hass?.states||{}).filter(([id,e])=>id.startsWith("sensor.")&&["total","total_increasing"].includes(e.attributes?.state_class)&&["m³","m3","kWh","Wh","MWh"].includes(e.attributes?.unit_of_measurement)).map(([id,e])=>({id,unit:e.attributes.unit_of_measurement,name:e.attributes.friendly_name||id,gas:e.attributes.device_class==="gas"||/\b(gas|gasverbrauch|gaszaehler|gaszähler|gasverbrauchszähler)\b/i.test(this._normalize(id+" "+(e.attributes.friendly_name||"")))})).sort((a,b)=>a.name.localeCompare(b.name,"de"));
   }
@@ -1767,16 +1767,23 @@ class VitodensCockpitPanel extends HTMLElement {
   }
 
   _consumptionBounds(range,now=Date.now()){
-    // The last incomplete calendar day/month or hour is not included.
     const zone=this._hass?.config?.time_zone||"UTC";
+    if(range==="24h"){
+      // Roll up raw history into 24 one-hour bins; refresh the window at
+      // five-minute boundaries, without calling any statistics endpoint.
+      const end=now,n=24;
+      const slots=Array.from({length:2*n+1},(_,i)=>end+(i-2*n)*3600000);
+      return {period:"hour",raw:true,n,slots,start:slots[n],end,zone};
+    }
+    // Only completed calendar days/months for long-term statistics.
     const parts=at=>Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).formatToParts(at).filter(p=>p.type!=="literal").map(p=>[p.type,Number(p.value)]));
     const localMidnight=(y,m,d)=>{
       const target=Date.UTC(y,m,d);let at=target;
       for(let i=0;i<4;i++){const p=parts(at);const delta=target-Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute,p.second);if(!delta)break;at+=delta;}
       return at;
     };
-    const n=range==="24h"?24:range==="7d"?7:range==="30d"?30:12,period=range==="24h"?"hour":range==="12m"?"month":"day",p=parts(now);
-    const boundary=i=>period==="hour"?Math.floor(now/3600000)*3600000+i*3600000:period==="day"?localMidnight(p.year,p.month-1,p.day+i):localMidnight(p.year,p.month-1+i,1);
+    const n=range==="7d"?7:range==="30d"?30:12,period=range==="12m"?"month":"day",p=parts(now);
+    const boundary=i=>period==="day"?localMidnight(p.year,p.month-1,p.day+i):localMidnight(p.year,p.month-1+i,1);
     const slots=Array.from({length:2*n+2},(_,i)=>boundary(i-2*n-1));
     return {period,n,slots,start:slots[n+1],end:slots.at(-1),zone};
   }
@@ -1797,12 +1804,53 @@ class VitodensCockpitPanel extends HTMLElement {
     return {current:summarize(values.slice(bounds.n)),previous:summarize(values.slice(0,bounds.n))};
   }
 
+  _consumptionRawSeries(rows,bounds,meter){
+    const normalizeUnit=v=>v==="m3"?"m³":v;
+    const points=(Array.isArray(rows)?rows:[]).map(row=>{
+      const at=this._historyTimestamp(row.last_updated||row.last_changed);
+      const unit=row.attributes?.unit_of_measurement;
+      const number=this._historyNumeric(row.state);
+      return {at,value:number!==null&&number>=0&&(!unit||normalizeUnit(unit)===normalizeUnit(meter.unit))?number:null,reset:row.attributes?.last_reset??null};
+    }).filter(p=>Number.isFinite(p.at)&&p.at<=bounds.end).sort((a,b)=>a.at-b.at);
+    // Initial Recorder state is a baseline, never a consumption event.
+    // Carry it across constant intervals. A gap/reset invalidates only the
+    // affected interval; subsequent verifiable increments are retained.
+    let index=0,last=null;
+    const values=bounds.slots.slice(0,-1).map((at,i)=>{
+      const end=bounds.slots[i+1];
+      while(index<points.length&&points[index].at<=at)last=points[index++];
+      let complete=last?.value!=null,observed=complete,total=0;
+      while(index<points.length&&points[index].at<=end){
+        const point=points[index++];
+        if(last?.value!=null&&point.value!==null&&last.reset===point.reset&&point.value>=last.value-1e-8){
+          total+=Math.max(0,point.value-last.value);observed=true;
+        }else{
+          complete=false;
+          // Even without a baseline, a valid constant segment after the
+          // first observation is real, but only a partial interval.
+          if(point.value!==null&&point.at<end)observed=true;
+        }
+        last=point;
+      }
+      return {at,end,value:observed?total:null,partial:!complete&&observed};
+    });
+    const summarize=series=>{const known=series.filter(p=>p.value!==null);return {series,known:known.length,total:known.length?known.reduce((sum,p)=>sum+p.value,0):null};};
+    return {current:summarize(values.slice(bounds.n)),previous:summarize(values.slice(0,bounds.n))};
+  }
+
   async _consumptionLoad(job){
     try{
+      if(job.bounds.raw){
+        const path="history/period/"+encodeURIComponent(new Date(job.bounds.slots[0]).toISOString())+"?filter_entity_id="+encodeURIComponent(job.meter.id)+"&end_time="+encodeURIComponent(new Date(job.bounds.end).toISOString())+"&significant_changes_only=0";
+        const data=await this._hass.callApi("GET",path);
+        if(this._consumptionJob!==job)return;
+        Object.assign(job,this._consumptionRawSeries(data?.[0],job.bounds,job.meter),{loading:false,savedAt:Date.now()});
+      }else{
       const data=await this._hass.callWS({type:"recorder/statistics_during_period",start_time:new Date(job.bounds.slots[0]).toISOString(),end_time:new Date(job.bounds.end).toISOString(),statistic_ids:[job.meter.id],period:job.bounds.period,types:["sum"]});
       if(this._consumptionJob!==job)return;
       Object.assign(job,this._consumptionSeries(data?.[job.meter.id],job.bounds),{loading:false,savedAt:Date.now()});
-    }catch(error){if(this._consumptionJob!==job)return;Object.assign(job,{loading:false,error:"Langzeitstatistiken konnten nicht geladen werden.",savedAt:Date.now()});}
+      }
+    }catch(error){if(this._consumptionJob!==job)return;Object.assign(job,{loading:false,error:job.bounds.raw?"Sensorhistorie konnte nicht geladen werden. Prüfe, ob Recorder den Zähler aufzeichnet.":"Langzeitstatistiken konnten nicht geladen werden.",savedAt:Date.now()});}
     if(this.isConnected!==false&&(this.kind==="consumption"||this._activePage==="consumption"))this._render();
   }
 
@@ -1815,9 +1863,9 @@ class VitodensCockpitPanel extends HTMLElement {
     let grid="",bars="",labels="";
     for(let i=0;i<=4;i++){const y=T+ph*(1-i/4);grid+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y+'" y2="'+y+'"/><text x="'+(L-7)+'" y="'+(y+4)+'" text-anchor="end">'+fmt(top*i/4)+'</text>';}
     series.forEach((p,i)=>{
-      const x=L+bw*i+bw*.13,w=bw*.74,desc=label(p.at)+": "+(p.value===null?"Keine Statistik":fmt(p.value)+" "+unit);
+      const x=L+bw*i+bw*.13,w=bw*.74,desc=label(p.at)+": "+(p.value===null?"Keine Daten":fmt(p.value)+" "+unit+(p.partial?" (Teilwert)":""));
       if(p.value===null)bars+='<rect class="cons-missing" x="'+x+'" y="'+(T+ph-5)+'" width="'+w+'" height="5"><title>'+this._escape(desc)+'</title></rect>';
-      else {const h=p.value/top*ph;bars+='<rect class="cons-bar" x="'+x+'" y="'+(T+ph-Math.max(2,h))+'" width="'+w+'" height="'+Math.max(2,h)+'" rx="3"><title>'+this._escape(desc)+'</title></rect>';}
+      else {const h=p.value/top*ph;bars+='<rect class="cons-bar'+(p.partial?" cons-partial":"")+'" x="'+x+'" y="'+(T+ph-Math.max(2,h))+'" width="'+w+'" height="'+Math.max(2,h)+'" rx="3"><title>'+this._escape(desc)+'</title></rect>';}
       if(i===0||i===series.length-1||(i%Math.ceil(series.length/5)===0&&i<series.length-2))labels+='<text x="'+(L+bw*(i+.5))+'" y="'+(H-15)+'" text-anchor="'+(i===0?"start":i===series.length-1?"end":"middle")+'">'+this._escape(label(p.at))+'</text>';
     });
     return '<svg class="cons-chart" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Verbrauch je '+(bounds.period==="hour"?"Stunde":bounds.period==="day"?"Tag":"Monat")+' in '+this._escape(unit)+'"><text x="'+L+'" y="12">'+this._escape(unit)+'</text>'+grid+bars+labels+'</svg>';
@@ -1830,22 +1878,24 @@ class VitodensCockpitPanel extends HTMLElement {
     const options='<option value="">Automatisch (eindeutiger Gaszähler)</option>'+(explicit&&!meters.some(m=>m.id===explicit)?'<option selected value="'+esc(explicit)+'">'+esc(explicit)+' (nicht verfügbar / ungeeignet)</option>':"")+meters.map(m=>'<option value="'+esc(m.id)+'" '+(m.id===explicit?"selected":"")+'>'+esc(m.name+" · "+m.unit+" · "+m.id)+'</option>').join("");
     const head='<section class="panel cons-panel"><div class="cons-head"><h2>'+esc(this._extraConfig?.title||"Energieverbrauch")+'</h2><button data-cons-refresh title="Statistiken aktualisieren" aria-label="Statistiken aktualisieren">'+this._icon("refresh")+'</button></div>'+(fixed?'<p class="cons-note">'+esc(meter?.name||explicit)+'</p>':'<label class="cons-source">Verbrauchszähler<select data-cons-entity>'+options+'</select></label>')+'<div class="cons-tabs">'+Object.entries(ranges).map(([v,label])=>'<button data-cons-range="'+v+'" aria-pressed="'+(v===range)+'" class="'+(v===range?"active":"")+'">'+label+'</button>').join("")+'</div>';
     if(!meter){this._consumptionJob=null;return head+'<div class="cons-empty">Kein eindeutiger geeigneter Verbrauchszähler gefunden. Wähle einen Gas- oder Energiezähler (m³, Wh, kWh oder MWh) mit state_class total / total_increasing. Es werden keine Verbrauchswerte aus der Brennerleistung geschätzt.</div></section>';}
-    const bounds=this._consumptionBounds(range),key=JSON.stringify([meter.id,meter.unit,range,bounds.end,this._consumptionPrefKey]);
+    let bounds=this._consumptionBounds(range);
+    const key=JSON.stringify([meter.id,meter.unit,range,bounds.raw?Math.floor(bounds.end/300000):bounds.end,this._consumptionPrefKey]);
     let job=this._consumptionJob;
     if(!job||job.key!==key||!job.loading&&Date.now()-job.savedAt>300000){
       this._consumptionJob=job={key,meter,bounds,loading:true};
       Promise.resolve().then(()=>{if(this._consumptionJob===job&&this.isConnected!==false)this._consumptionLoad(job);});
     }
+    bounds=job.bounds;
     const m3=["m³","m3"].includes(meter.unit),factor=m3?this._historyNumeric(prefs.factor):meter.unit==="Wh"?.001:meter.unit==="MWh"?1000:1,tariff=this._historyNumeric(prefs.tariff);
     const fmt=(n,d=2)=>n===null||!Number.isFinite(n)?"—":n.toLocaleString("de-DE",{maximumFractionDigits:d,minimumFractionDigits:0});
     const unit=m3?"m³":meter.unit;
     const settings='<div class="cons-settings">'+ (m3?'<label>Umrechnungsfaktor (kWh/m³)<input data-cons-pref="factor" type="number" min="0.001" step="any" placeholder="Optional" value="'+esc(prefs.factor??"")+'"></label>':"")+'<label>Arbeitspreis (€/kWh)<input data-cons-pref="tariff" type="number" min="0" step="any" placeholder="Optional" value="'+esc(prefs.tariff??"")+'"></label></div><p class="cons-note">Kosten sind rechnerische Schätzungen zum eingegebenen Arbeitspreis, ohne Grundpreis. Einstellungen werden lokal im Browser gespeichert.</p>';
-    if(job.loading||job.error||!job.current?.known)return head+'<div class="cons-empty" role="status">'+(job.loading?"Lade Langzeitstatistiken …":job.error||"Keine verwertbaren Zählerstatistiken. Prüfe Recorder → Statistik; mindestens zwei aufeinanderfolgende vollständige Statistikintervalle sind erforderlich.")+'</div>'+settings+'</section>';
-    const {current,previous}=job,complete=current.known===bounds.n,energy=factor!==null&&factor>0?current.total*factor:null,cost=energy!==null&&tariff!==null&&tariff>=0?energy*tariff:null;
-    const comparison=complete&&previous.known===bounds.n&&previous.total>0?(current.total/previous.total-1)*100:null;
+    if(job.loading||job.error||!job.current?.known)return head+'<div class="cons-empty" role="status">'+(job.loading?(bounds.raw?"Lade Sensorhistorie …":"Lade Langzeitstatistiken …"):job.error||(bounds.raw?"Keine verwertbare Zählerhistorie. Prüfe den Verlauf des ausgewählten Zählers in Home Assistant.":"Keine verwertbaren Zählerstatistiken. Prüfe Recorder → Statistik; mindestens zwei aufeinanderfolgende vollständige Statistikintervalle sind erforderlich."))+'</div>'+settings+'</section>';
+    const {current,previous}=job,complete=current.known===bounds.n&&!current.series.some(p=>p.partial),energy=factor!==null&&factor>0?current.total*factor:null,cost=energy!==null&&tariff!==null&&tariff>=0?energy*tariff:null;
+    const comparison=complete&&previous.known===bounds.n&&!previous.series.some(p=>p.partial)&&previous.total>0?(current.total/previous.total-1)*100:null;
     const tile=(label,value,suffix)=>'<div class="cons-tile"><span>'+label+'</span><strong>'+fmt(value)+' <small>'+suffix+'</small></strong></div>';
     const date=at=>this._historyFormatDate(at,"7d",true);
-    return head+'<div class="cons-summary"><div class="cons-total"><span>'+ (complete?"Verbrauch":"Erfasster Teilverbrauch")+'</span><strong>'+fmt(current.total)+' <small>'+esc(unit)+'</small></strong><span>'+esc(meter.name)+'</span></div><div class="cons-compare"><span>Vorheriger gleich langer Zeitraum</span><strong>'+ (comparison===null?"—":(comparison>0?"+":"")+fmt(comparison,1)+" %")+'</strong><span>'+ (comparison===null?"Vergleich nicht verfügbar":fmt(previous.total)+" "+esc(unit))+'</span></div></div><div class="cons-tiles">'+tile("Energie"+(m3?" (umgerechnet)":""),energy,"kWh")+tile("Arbeitspreis-Kosten",cost,"€")+tile("Ø je erfasstem Intervall",current.total/current.known,esc(unit))+'</div>'+this._consumptionChart(current.series,unit,bounds)+'<p class="cons-note">'+esc(date(bounds.start)+" – "+date(bounds.end))+' · '+current.known+'/'+bounds.n+' Statistikintervalle vorhanden. Grau = fehlende Daten. '+(complete?"":"Teilwerte sind keine vollständige Verbrauchssumme. ")+'Nur abgeschlossene Zeiträume · Recorder-Langzeitstatistik.</p>'+settings+'</section>';
+    return head+'<div class="cons-summary"><div class="cons-total"><span>'+ (complete?"Verbrauch":"Erfasster Teilverbrauch")+'</span><strong>'+fmt(current.total)+' <small>'+esc(unit)+'</small></strong><span>'+esc(meter.name)+'</span></div><div class="cons-compare"><span>Vorheriger gleich langer Zeitraum</span><strong>'+ (comparison===null?"—":(comparison>0?"+":"")+fmt(comparison,1)+" %")+'</strong><span>'+ (comparison===null?"Vergleich nicht verfügbar":fmt(previous.total)+" "+esc(unit))+'</span></div></div><div class="cons-tiles">'+tile("Energie"+(m3?" (umgerechnet)":""),energy,"kWh")+tile("Arbeitspreis-Kosten",cost,"€")+tile("Ø je erfasstem Intervall",current.total/current.known,esc(unit))+'</div>'+this._consumptionChart(current.series,unit,bounds)+'<p class="cons-note">'+esc(date(bounds.start)+" – "+date(bounds.end))+' · '+current.known+'/'+bounds.n+(bounds.raw?' Stunden mit Verlaufsdaten. Grau = fehlende Daten; Orange = Teilwert. ':' Statistikintervalle vorhanden. Grau = fehlende Daten. ')+(complete?"":"Teilwerte sind keine vollständige Verbrauchssumme. ")+(bounds.raw?'Recorder-Sensorhistorie · rollierende 24 Stunden.':'Nur abgeschlossene Zeiträume · Recorder-Langzeitstatistik.')+'</p>'+settings+'</section>';
   }
 
   _bindConsumption(){
@@ -1875,7 +1925,7 @@ class VitodensCockpitPanel extends HTMLElement {
     .cons-total strong{font-size:clamp(28px,6cqi,48px);line-height:1.1;overflow-wrap:anywhere}.cons-total small,.cons-tile small{font-size:.45em;font-weight:600}.cons-total span,.cons-compare span{font-size:12px;overflow-wrap:anywhere}.cons-compare span{color:var(--muted)}.cons-compare strong{font-size:clamp(22px,4cqi,32px)}
     .cons-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:16px}
     .cons-tile{padding:12px;background:var(--soft);border-radius:11px;display:grid;gap:6px;min-width:0}.cons-tile span{font-size:12px;color:var(--muted)}.cons-tile strong{font-size:clamp(18px,3cqi,26px);overflow-wrap:anywhere}
-    .cons-chart{width:100%;display:block;background:var(--soft);border-radius:12px;min-height:130px}.cons-chart line{stroke:var(--line)}.cons-chart text{font-size:12px;fill:var(--muted)}.cons-bar{fill:var(--brand)}.cons-missing{fill:var(--muted);opacity:.55}
+    .cons-chart{width:100%;display:block;background:var(--soft);border-radius:12px;min-height:130px}.cons-chart line{stroke:var(--line)}.cons-chart text{font-size:12px;fill:var(--muted)}.cons-bar{fill:var(--brand)}.cons-bar.cons-partial{fill:#e29945}.cons-missing{fill:var(--muted);opacity:.55}
     .cons-note{font-size:12px;color:var(--muted);line-height:1.5;margin:10px 0}.cons-empty{padding:24px 12px;color:var(--muted);background:var(--soft);border-radius:12px;line-height:1.5}
     .cons-settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:15px;border-top:1px solid var(--line);padding-top:12px}
     @container(max-width:450px){.cons-summary{grid-template-columns:1fr}.cons-total,.cons-compare{padding:12px}.cons-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.cons-tile{padding:9px}.cons-tabs button{flex:1 0 40%}.cons-chart text{font-size:15px}}
@@ -2035,7 +2085,7 @@ class VitodensCockpitPanel extends HTMLElement {
     const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
-    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>'+(page==="consumption"?"Langzeitstatistik":"Live-Daten")+' · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.14.0</footer></div>';
+    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>'+(page==="consumption"?(this._consumptionRange==="24h"?"Sensorhistorie":"Langzeitstatistik"):"Live-Daten")+' · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.14.1</footer></div>';
     const main=this.shadowRoot.querySelector("main.page");
     const previousMarkers=samePage?this._thermoCapture(main):null;
     if(main){main.className=pageClass;if(samePage&&page==="overview")this._updateOverviewMarkup(main,markup);else main.innerHTML=markup;}
