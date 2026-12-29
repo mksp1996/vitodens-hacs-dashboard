@@ -1,12 +1,12 @@
 # Vitodens Cockpit – Home Assistant Integration
 
-**Version 2.12.0** · HACS Integration · eigener Sidebar-Eintrag
+**Version 2.14.0** · HACS Integration · eigener Sidebar-Eintrag
 
 Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Zusätzlich enthält die Integration eine eigenständige Lovelace-Karte für Thermostate.
 
 ## Installation / Update
 
-1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.12.0**.
+1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.14.0**.
 2. Home Assistant vollständig neu starten.
 3. Falls das Panel weiterhin leer bleibt: Browser hart neu laden (Strg+F5) bzw. App vollständig schließen und erneut öffnen.
 4. Einstellungen → Geräte & Dienste → Vitodens Cockpit prüfen, ob die Integration geladen ist.
@@ -30,7 +30,7 @@ display: both
 
 Bei abweichenden Entitäten können beispielsweise `room_entity: climate.raumthermostat`, `water_entity: climate.warmwasserthermostat`, `room_sensor: sensor.ist_raumtemperatur`, `water_sensor: sensor.warmwasserspeicher_temperatur`, `heating_mode_sensor`, `temperature_mode_sensor` und `water_status_sensor` in YAML angegeben werden. Bei expliziten Climate-Entitäten werden die zugehörigen optionalen Sensoren nur verwendet, wenn sie ebenfalls angegeben sind; sonst wird die Climate-Entität selbst verwendet.
 
-Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.12.0` hinzugefügt werden.
+Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.14.0` hinzugefügt werden.
 
 ## Lovelace-Karten
 
@@ -59,6 +59,25 @@ type: custom:vitodens-status-card
 Nur lesender Anlagenstatus für Verbindung, Heizstatus, Fehler, Brenner, Pumpen und Frostschutz. Optional: `status_entity`, `connection_entity`, `fault_entity`, `burner_entity`, `internal_pump_entity`, `dhw_pump_entity`, `circulation_entity`, `frost_entity`.
 
 Alle neuen Karten unterstützen `title`. Ohne explizite Zuordnung gilt die vorhandene Cockpit-Entitätserkennung. Bei nicht verfügbaren Werten werden keine Ersatzmesswerte erfunden.
+
+## Verbrauch (neu in 2.14.0)
+
+Der neue Tab **Verbrauch** und die Karte **Vitodens Verbrauch** zeigen die Differenzen der von Home Assistant Recorder gespeicherten, rücksetzungsbereinigten Statistik-Summen eines ausgewählten Verbrauchszählers.
+
+- 24 abgeschlossene Stunden, 7 oder 30 abgeschlossene Kalendertage, 12 abgeschlossene Kalendermonate; ausschließlich Langzeitstatistik. Zeitgrenzen nutzen die Home-Assistant-Zeitzone.
+- Balkendiagramm mit Einheit, Datum/Uhrzeit und Einzelwerten. Fehlende Intervalle bleiben grau; Teilverbrauch wird ausdrücklich gekennzeichnet.
+- Vergleich zum vorhergehenden gleich langen Zeitraum (nur bei vollständigen Intervallen und positivem Vergleichswert).
+- Zähler in m³, Wh, kWh oder MWh mit `state_class: total` oder `total_increasing`; automatische Auswahl nur bei genau einem erkannten Gaszähler, sonst manuelle Auswahl. Bei getrennten Heizungs-/Warmwasserzählern kann je eine Karte zugeordnet werden. Keine Schätzung aus Brennerleistung.
+- Für m³ optional den Umrechnungsfaktor in kWh/m³ aus der Gasabrechnung angeben. Arbeitspreis in €/kWh ist optional; Kosten sind Schätzungen ohne Grundpreis. Zählerauswahl und Tarife werden lokal im Browser je Home-Assistant-Benutzer gespeichert, Tarife je Zähler.
+- Ein vorheriges Statistikintervall wird als Ausgangswert benötigt; keine erfundenen Nullwerte. Fehlende Einzelstunden innerhalb einer von Recorder aggregierten Tages-/Monatsstatistik sind nicht separat erkennbar.
+
+```yaml
+type: custom:vitodens-consumption-card
+title: Gasverbrauch
+entity: sensor.gasverbrauch
+```
+
+Der visuelle Editor unterstützt Titel und Zählerauswahl. Ohne explizite Entität gilt die Zählerauswahl aus dem Cockpit. Ein eigener Zähler je Karte ermöglicht separate Verbräuche; ein einzelner Gesamtzähler kann Heizung und Warmwasser nicht trennen.
 
 ## Neu in 2.9.4
 

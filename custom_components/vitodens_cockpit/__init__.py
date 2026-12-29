@@ -13,7 +13,7 @@ from .const import DOMAIN, PANEL_ICON, PANEL_TITLE, PANEL_URL_PATH
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS: list[str] = []
-MODULE_URL = f"{PANEL_URL_PATH}/vitodens-panel.js?v=2.12.0"
+MODULE_URL = f"{PANEL_URL_PATH}/vitodens-panel.js?v=2.14.0"
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
