@@ -1871,6 +1871,37 @@ class VitodensCockpitPanel extends HTMLElement {
     return '<svg class="cons-chart" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Verbrauch je '+(bounds.period==="hour"?"Stunde":bounds.period==="day"?"Tag":"Monat")+' in '+this._escape(unit)+'"><text x="'+L+'" y="12">'+this._escape(unit)+'</text>'+grid+bars+labels+'</svg>';
   }
 
+  // Recognize explicit EUR/cent rates only. Never infer a currency or price
+  // denominator from a sensor's name or from a unitless numeric value.
+  _consumptionPriceUnit(unit){
+    const normalized=String(unit??"").toLowerCase().replace(/\s/g,"").replace(/³/g,"3");
+    const match=normalized.match(/^(€|eur|ct|cent|eurocent|¢)\/(kwh|mwh|m3)$/);
+    if(!match)return null;
+    const currency=["€","eur"].includes(match[1])?1:.01;
+    return {basis:match[2]==="m3"?"volume":"energy",scale:currency*(match[2]==="mwh"?.001:1),unit:match[2]==="m3"?"€/m³":"€/kWh"};
+  }
+
+  _consumptionPriceEntities(meter){
+    const volume=["m³","m3"].includes(meter.unit);
+    return Object.entries(this._hass?.states||{}).filter(([id,e])=>{
+      const unit=this._consumptionPriceUnit(e.attributes?.unit_of_measurement);
+      return /^(sensor|number|input_number)\.[a-z0-9_]+$/.test(id)&&unit&&(unit.basis==="energy"||volume);
+    }).map(([id,e])=>({id,name:e.attributes?.friendly_name||id,unit:e.attributes?.unit_of_measurement})).sort((a,b)=>a.name.localeCompare(b.name,"de"));
+  }
+
+  _consumptionPrice(meter,prefs){
+    const fixed=this._extraConfig?.overrides?.price||"",id=fixed||prefs.priceEntity||"";
+    if(!id){
+      const value=this._historyNumeric(prefs.tariff);
+      return {id:"",fixed:false,rate:value!==null&&value>=0?value:null,basis:"energy",unit:"€/kWh"};
+    }
+    const entity=this._hass?.states?.[id],unit=this._consumptionPriceUnit(entity?.attributes?.unit_of_measurement),value=this._historyNumeric(entity?.state);
+    const name=entity?.attributes?.friendly_name||id;
+    const incompatible=unit?.basis==="volume"&&!["m³","m3"].includes(meter.unit);
+    const error=!entity||value===null||value<0?"Preissensor nicht verfügbar oder ungültig.":!unit?"Preissensor benötigt eine unterstützte Einheit (z. B. €/kWh oder ct/kWh).":incompatible?"Preis je m³ benötigt einen Verbrauchszähler in m³.":"";
+    return {id,fixed:!!fixed,name,rate:error?null:value*unit.scale,basis:unit?.basis,unit:unit?.unit,error};
+  }
+
   _consumptionMarkup(){
     const {meter,meters,explicit}=this._consumptionMeter(),prefs=this._consumptionPrefs().rates?.[meter?.id]||{},range=this._consumptionRange||"7d";
     const ranges={"24h":"24 Stunden","7d":"7 Tage","30d":"30 Tage","12m":"12 Monate"};
@@ -1886,16 +1917,20 @@ class VitodensCockpitPanel extends HTMLElement {
       Promise.resolve().then(()=>{if(this._consumptionJob===job&&this.isConnected!==false)this._consumptionLoad(job);});
     }
     bounds=job.bounds;
-    const m3=["m³","m3"].includes(meter.unit),factor=m3?this._historyNumeric(prefs.factor):meter.unit==="Wh"?.001:meter.unit==="MWh"?1000:1,tariff=this._historyNumeric(prefs.tariff);
+    const m3=["m³","m3"].includes(meter.unit),factor=m3?this._historyNumeric(prefs.factor):meter.unit==="Wh"?.001:meter.unit==="MWh"?1000:1,price=this._consumptionPrice(meter,prefs);
     const fmt=(n,d=2)=>n===null||!Number.isFinite(n)?"—":n.toLocaleString("de-DE",{maximumFractionDigits:d,minimumFractionDigits:0});
     const unit=m3?"m³":meter.unit;
-    const settings='<div class="cons-settings">'+ (m3?'<label>Umrechnungsfaktor (kWh/m³)<input data-cons-pref="factor" type="number" min="0.001" step="any" placeholder="Optional" value="'+esc(prefs.factor??"")+'"></label>':"")+'<label>Arbeitspreis (€/kWh)<input data-cons-pref="tariff" type="number" min="0" step="any" placeholder="Optional" value="'+esc(prefs.tariff??"")+'"></label></div><p class="cons-note">Kosten sind rechnerische Schätzungen zum eingegebenen Arbeitspreis, ohne Grundpreis. Einstellungen werden lokal im Browser gespeichert.</p>';
+    const priceEntities=this._consumptionPriceEntities(meter);
+    const priceOptions='<option value="">Manueller Arbeitspreis</option>'+(price.id&&!priceEntities.some(p=>p.id===price.id)?'<option value="'+esc(price.id)+'" selected>'+esc(price.name+" (nicht verfügbar / ungeeignet)")+'</option>':"")+priceEntities.map(p=>'<option value="'+esc(p.id)+'" '+(p.id===price.id?"selected":"")+'>'+esc(p.name+" · "+p.unit+" · "+p.id)+'</option>').join("");
+    const priceSelection=price.fixed?'<div class="cons-price-source"><span>Preissensor (Karteneinstellung)</span><strong>'+esc(price.name)+'</strong></div>':'<label>Preisquelle<select data-cons-price aria-label="Preissensor wählen">'+priceOptions+'</select></label>';
+    const priceValue=price.id?'<div class="cons-price-source"><span>Aktueller Arbeitspreis</span><strong>'+fmt(price.rate,6)+' '+esc(price.rate===null?"":price.unit)+'</strong>'+(price.error?'<small role="status">'+esc(price.error)+'</small>':"")+'</div>':'<label>Arbeitspreis (€/kWh)<input data-cons-pref="tariff" type="number" min="0" step="any" placeholder="Optional" value="'+esc(prefs.tariff??"")+'"></label>';
+    const settings='<div class="cons-settings">'+(m3?'<label>Umrechnungsfaktor (kWh/m³)<input data-cons-pref="factor" type="number" min="0.001" step="any" placeholder="Optional" value="'+esc(prefs.factor??"")+'"></label>':"")+priceSelection+priceValue+'</div><p class="cons-note">Kosten sind rechnerische Schätzungen zum '+(price.id?"aktuellen Sensorpreis (keine historischen Tarifwerte)":"eingegebenen Arbeitspreis")+', ohne Grundpreis. Einstellungen werden lokal im Browser gespeichert.</p>';
     if(job.loading||job.error||!job.current?.known)return head+'<div class="cons-empty" role="status">'+(job.loading?(bounds.raw?"Lade Sensorhistorie …":"Lade Langzeitstatistiken …"):job.error||(bounds.raw?"Keine verwertbare Zählerhistorie. Prüfe den Verlauf des ausgewählten Zählers in Home Assistant.":"Keine verwertbaren Zählerstatistiken. Prüfe Recorder → Statistik; mindestens zwei aufeinanderfolgende vollständige Statistikintervalle sind erforderlich."))+'</div>'+settings+'</section>';
-    const {current,previous}=job,complete=current.known===bounds.n&&!current.series.some(p=>p.partial),energy=factor!==null&&factor>0?current.total*factor:null,cost=energy!==null&&tariff!==null&&tariff>=0?energy*tariff:null;
+    const {current,previous}=job,complete=current.known===bounds.n&&!current.series.some(p=>p.partial),energy=factor!==null&&factor>0?current.total*factor:null,cost=price.rate===null?null:price.basis==="volume"?(m3?current.total*price.rate:null):energy!==null?energy*price.rate:null;
     const comparison=complete&&previous.known===bounds.n&&!previous.series.some(p=>p.partial)&&previous.total>0?(current.total/previous.total-1)*100:null;
     const tile=(label,value,suffix)=>'<div class="cons-tile"><span>'+label+'</span><strong>'+fmt(value)+' <small>'+suffix+'</small></strong></div>';
     const date=at=>this._historyFormatDate(at,"7d",true);
-    return head+'<div class="cons-summary"><div class="cons-total"><span>'+ (complete?"Verbrauch":"Erfasster Teilverbrauch")+'</span><strong>'+fmt(current.total)+' <small>'+esc(unit)+'</small></strong><span>'+esc(meter.name)+'</span></div><div class="cons-compare"><span>Vorheriger gleich langer Zeitraum</span><strong>'+ (comparison===null?"—":(comparison>0?"+":"")+fmt(comparison,1)+" %")+'</strong><span>'+ (comparison===null?"Vergleich nicht verfügbar":fmt(previous.total)+" "+esc(unit))+'</span></div></div><div class="cons-tiles">'+tile("Energie"+(m3?" (umgerechnet)":""),energy,"kWh")+tile("Arbeitspreis-Kosten",cost,"€")+tile("Ø je erfasstem Intervall",current.total/current.known,esc(unit))+'</div>'+this._consumptionChart(current.series,unit,bounds)+'<p class="cons-note">'+esc(date(bounds.start)+" – "+date(bounds.end))+' · '+current.known+'/'+bounds.n+(bounds.raw?' Stunden mit Verlaufsdaten. Grau = fehlende Daten; Orange = Teilwert. ':' Statistikintervalle vorhanden. Grau = fehlende Daten. ')+(complete?"":"Teilwerte sind keine vollständige Verbrauchssumme. ")+(bounds.raw?'Recorder-Sensorhistorie · rollierende 24 Stunden.':'Nur abgeschlossene Zeiträume · Recorder-Langzeitstatistik.')+'</p>'+settings+'</section>';
+    return head+'<div class="cons-summary"><div class="cons-total"><span>'+ (complete?"Verbrauch":"Erfasster Teilverbrauch")+'</span><strong>'+fmt(current.total)+' <small>'+esc(unit)+'</small></strong><span>'+esc(meter.name)+'</span></div><div class="cons-compare"><span>Vorheriger gleich langer Zeitraum</span><strong>'+ (comparison===null?"—":(comparison>0?"+":"")+fmt(comparison,1)+" %")+'</strong><span>'+ (comparison===null?"Vergleich nicht verfügbar":fmt(previous.total)+" "+esc(unit))+'</span></div></div><div class="cons-tiles">'+tile("Energie"+(m3?" (umgerechnet)":""),energy,"kWh")+tile(price.id?"Kosten (aktueller Tarif)":"Arbeitspreis-Kosten",cost,"€")+tile("Ø je erfasstem Intervall",current.total/current.known,esc(unit))+'</div>'+this._consumptionChart(current.series,unit,bounds)+'<p class="cons-note">'+esc(date(bounds.start)+" – "+date(bounds.end))+' · '+current.known+'/'+bounds.n+(bounds.raw?' Stunden mit Verlaufsdaten. Grau = fehlende Daten; Orange = Teilwert. ':' Statistikintervalle vorhanden. Grau = fehlende Daten. ')+(complete?"":"Teilwerte sind keine vollständige Verbrauchssumme. ")+(bounds.raw?'Recorder-Sensorhistorie · rollierende 24 Stunden.':'Nur abgeschlossene Zeiträume · Recorder-Langzeitstatistik.')+'</p>'+settings+'</section>';
   }
 
   _bindConsumption(){
@@ -1903,13 +1938,18 @@ class VitodensCockpitPanel extends HTMLElement {
     root.querySelector("[data-cons-refresh]")?.addEventListener("click",()=>{this._consumptionJob=null;refresh();});
     root.querySelectorAll("[data-cons-range]").forEach(b=>b.addEventListener("click",()=>{this._consumptionRange=b.dataset.consRange;refresh();}));
     root.querySelector("[data-cons-entity]")?.addEventListener("change",e=>{this._consumptionSave({entity:e.target.value});this._consumptionJob=null;refresh();});
+    root.querySelector("[data-cons-price]")?.addEventListener("change",e=>{
+      const id=this._consumptionMeter().meter?.id;if(!id)return;
+      const rates=this._consumptionPrefs().rates||{};
+      this._consumptionSave({rates:{...rates,[id]:{...rates[id],priceEntity:e.target.value}}});refresh();
+    });
     root.querySelectorAll("[data-cons-pref]").forEach(input=>input.addEventListener("change",()=>{
       const v=input.value===""?null:Number(input.value),k=input.dataset.consPref;
       if(v!==null&&(!Number.isFinite(v)||v<0||(k==="factor"&&v===0)))return;
       const id=this._consumptionMeter().meter?.id;if(!id)return;
       const rates=this._consumptionPrefs().rates||{};this._consumptionSave({rates:{...rates,[id]:{...rates[id],[k]:v}}});refresh();
     }));
-    root.querySelectorAll("[data-cons-pref],[data-cons-entity]").forEach(input=>input.addEventListener("blur",()=>{if(this._scrollRenderQueued)setTimeout(()=>this._render(),0);}));
+    root.querySelectorAll("[data-cons-pref],[data-cons-entity],[data-cons-price]").forEach(input=>input.addEventListener("blur",()=>{if(this._scrollRenderQueued)setTimeout(()=>this._render(),0);}));
   }
 
   _styles() { return `
@@ -1917,7 +1957,7 @@ class VitodensCockpitPanel extends HTMLElement {
     .cons-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
     .cons-head h2{margin:0}.cons-head button{padding:9px;min-width:42px}
     .cons-source,.cons-settings label{display:grid;gap:6px;color:var(--muted);font-size:13px;min-width:0}
-    .cons-source select,.cons-settings input{width:100%;min-width:0;font:inherit;color:var(--ink);background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:10px;min-height:44px}
+    .cons-source select,.cons-settings select,.cons-settings input{width:100%;min-width:0;font:inherit;color:var(--ink);background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:10px;min-height:44px}
     .cons-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:15px 0}.cons-tabs button{flex:1;padding:10px 8px;white-space:nowrap}.cons-tabs .active{color:var(--brand);background:var(--goodbg);border-color:var(--brand)}
     .cons-summary{display:grid;grid-template-columns:1.55fr 1fr;gap:10px;margin-bottom:10px}
     .cons-total,.cons-compare{display:flex;flex-direction:column;justify-content:center;gap:7px;border-radius:14px;padding:18px;background:var(--soft);color:var(--ink);min-width:0}
@@ -1927,6 +1967,7 @@ class VitodensCockpitPanel extends HTMLElement {
     .cons-tile{padding:12px;background:var(--soft);border-radius:11px;display:grid;gap:6px;min-width:0}.cons-tile span{font-size:12px;color:var(--muted)}.cons-tile strong{font-size:clamp(18px,3cqi,26px);overflow-wrap:anywhere}
     .cons-chart{width:100%;display:block;background:var(--soft);border-radius:12px;min-height:130px}.cons-chart line{stroke:var(--line)}.cons-chart text{font-size:12px;fill:var(--muted)}.cons-bar{fill:var(--brand)}.cons-bar.cons-partial{fill:#e29945}.cons-missing{fill:var(--muted);opacity:.55}
     .cons-note{font-size:12px;color:var(--muted);line-height:1.5;margin:10px 0}.cons-empty{padding:24px 12px;color:var(--muted);background:var(--soft);border-radius:12px;line-height:1.5}
+    .cons-price-source{display:grid;gap:6px;min-width:0;color:var(--muted);font-size:13px}.cons-price-source strong{color:var(--ink);font-size:16px;overflow-wrap:anywhere}.cons-price-source small{color:var(--muted);line-height:1.35}
     .cons-settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:15px;border-top:1px solid var(--line);padding-top:12px}
     @container(max-width:450px){.cons-summary{grid-template-columns:1fr}.cons-total,.cons-compare{padding:12px}.cons-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.cons-tile{padding:9px}.cons-tabs button{flex:1 0 40%}.cons-chart text{font-size:15px}}
 
@@ -2079,13 +2120,13 @@ class VitodensCockpitPanel extends HTMLElement {
     if(page==="curve") body = this._curvePage();
     if(page==="consumption") body = this._consumptionMarkup();
     const previous = this.shadowRoot.activeElement;
-    if (previous && previous.matches && previous.matches("[data-schedule-input], [data-curve-input], [data-thermo-mode], [data-cons-pref], [data-cons-entity]") && !this._forceRender) {if(page==="consumption")this._scrollRenderQueued=true;return;}
+    if (previous && previous.matches && previous.matches("[data-schedule-input], [data-curve-input], [data-thermo-mode], [data-cons-pref], [data-cons-entity], [data-cons-price]") && !this._forceRender) {if(page==="consumption")this._scrollRenderQueued=true;return;}
     this._scrollRenderQueued=false;
     const samePage=this._renderedPage===page,scrollTop=samePage?(this.scrollTop||0):0;
     const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
-    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>'+(page==="consumption"?(this._consumptionRange==="24h"?"Sensorhistorie":"Langzeitstatistik"):"Live-Daten")+' · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.14.1</footer></div>';
+    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>'+(page==="consumption"?(this._consumptionRange==="24h"?"Sensorhistorie":"Langzeitstatistik"):"Live-Daten")+' · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.14.2</footer></div>';
     const main=this.shadowRoot.querySelector("main.page");
     const previousMarkers=samePage?this._thermoCapture(main):null;
     if(main){main.className=pageClass;if(samePage&&page==="overview")this._updateOverviewMarkup(main,markup);else main.innerHTML=markup;}
@@ -2294,7 +2335,7 @@ class VitodensThermostatEditor extends HTMLElement {
     const control=document.createElement(picker?"ha-entity-picker":"select");control.id=id;
     const hint=document.createElement("small");
     if(picker){
-      control.label=label;control.includeDomains=[domain];control.showEntityId=true;
+      control.label=label;control.includeDomains=Array.isArray(domain)?domain:[domain];control.showEntityId=true;
       control.placeholder="Automatisch";control.setAttribute("aria-label",label);
       // The HA picker supplies its own visible label.
       caption.hidden=true;
@@ -2307,7 +2348,7 @@ class VitodensThermostatEditor extends HTMLElement {
   }
 
   _choices(domain) {
-    return Object.entries(this._hass?.states||{}).filter(([id])=>id.startsWith(domain+"."))
+    return Object.entries(this._hass?.states||{}).filter(([id])=>(Array.isArray(domain)?domain:[domain]).includes(id.split(".")[0]))
       .map(([id,state])=>[id,String(state.attributes?.friendly_name||id)])
       .sort((a,b)=>a[1].localeCompare(b[1],"de")||a[0].localeCompare(b[0]));
   }
@@ -2411,7 +2452,7 @@ const VITODENS_TEMPERATURES={
 const VITODENS_CARD_FIELDS={
   burner:[["burner","Brennerstatus","binary_sensor"],["power","Brennerleistung","sensor"],["boiler","Kesseltemperatur","sensor"],["connection","Optolink-Verbindung","binary_sensor"],["fault","Heizungsstörung","binary_sensor"],["status","Heizstatus","sensor"]],
   temperature:[["entity","Temperatursensor","sensor"]],
-  consumption:[["entity","Gas- oder Energiezähler","sensor"]],
+  consumption:[["entity","Gas- oder Energiezähler","sensor"],["price","Preissensor (optional)",["sensor","input_number","number"]]],
   status:[["status","Heizstatus","sensor"],["connection","Optolink-Verbindung","binary_sensor"],["fault","Heizungsstörung","binary_sensor"],["burner","Brennerstatus","binary_sensor"],["internalPump","Interne Pumpe","binary_sensor"],["dhwPump","Speicherladepumpe","binary_sensor"],["circulation","Zirkulationspumpe","binary_sensor"],["frost","Frostschutz","binary_sensor"]],
   schedule:[]
 };
@@ -2421,7 +2462,7 @@ const VITODENS_EXTRA_CARDS={
   burner:["vitodens-burner-card","Vitodens Brenner","Animierte Brennerflamme, Leistung und Kesseltemperatur."],
   temperature:["vitodens-temperature-card","Vitodens Temperatur","Temperaturanzeige mit Recorder-Verlauf."],
   schedule:["vitodens-schedule-card","Vitodens Zeitpläne","Interaktives Wochenprogramm für Heizung, Warmwasser und Zirkulation."],
-  consumption:["vitodens-consumption-card","Vitodens Verbrauch","Gas- und Energieverbrauch aus Recorder-Langzeitstatistiken."],
+  consumption:["vitodens-consumption-card","Vitodens Verbrauch","Gas- und Energieverbrauch mit automatischer Preisquelle."],
   status:["vitodens-status-card","Vitodens Anlagenstatus","Verbindung, Betriebszustand, Störungen und Pumpen."]
 };
 
@@ -2446,7 +2487,7 @@ class VitodensExtraCard extends VitodensCockpitPanel {
       const option=vitodensExtraOption(kind,key);
       const id=config[option];
       if(id===undefined||id===null||id==="")continue;
-      if(typeof id!=="string"||!new RegExp("^"+domain+"\\.[a-z0-9_]+$").test(id))throw new Error(label+": "+domain+"-Entität erforderlich.");
+      if(typeof id!=="string"||!(/^[a-z0-9_]+\.[a-z0-9_]+$/.test(id))||!(Array.isArray(domain)?domain:[domain]).includes(id.split(".")[0]))throw new Error(label+": "+domain+"-Entität erforderlich.");
       overrides[kind==="temperature"?metric:key]=id;
     }
     if(kind==="schedule"&&new Set(Object.values(overrides)).size!==Object.values(overrides).length)throw new Error("Eine Zeitplan-Entität darf nur einem Tag zugeordnet werden.");
@@ -2550,7 +2591,7 @@ class VitodensExtraCard extends VitodensCockpitPanel {
   `;}
   _render(){
     if(!this._extraConfig||!this._hass||!this.shadowRoot||this.isConnected===false)return;
-    if(this._weekDrag||(!this._forceRender&&(this._scrollBusy()||this._activeHistory||this.shadowRoot.activeElement?.matches?.("[data-schedule-input], [data-cons-pref], [data-cons-entity]")))){this._scrollRenderQueued=true;return;}
+    if(this._weekDrag||(!this._forceRender&&(this._scrollBusy()||this._activeHistory||this.shadowRoot.activeElement?.matches?.("[data-schedule-input], [data-cons-pref], [data-cons-entity], [data-cons-price]")))){this._scrollRenderQueued=true;return;}
     const markup=this._extraMarkup(),cls="page extra-card"+(this._isDark()?" dark":"")+(this.kind==="schedule"&&this._extraConfig.program!=="all"?" fixed-program":"");
     let main=this.shadowRoot.querySelector("main.page");
     this._scrollRenderQueued=false;
@@ -2575,7 +2616,7 @@ class VitodensScheduleCard extends VitodensExtraCard {static kind="schedule";sta
 class VitodensConsumptionCard extends VitodensExtraCard {static kind="consumption";getCardSize(){return 7;}getGridOptions(){return {columns:12,min_columns:6,rows:"auto",min_rows:4};}}
 class VitodensStatusCard extends VitodensExtraCard {static kind="status";}
 
-const vitodensExtraOption=(kind,key)=>(kind==="temperature"||kind==="consumption")?"entity":kind==="schedule"?key:key.replace(/[A-Z]/g,m=>"_"+m.toLowerCase())+"_entity";
+const vitodensExtraOption=(kind,key)=>kind==="temperature"||kind==="consumption"&&key==="entity"?"entity":kind==="schedule"?key:key.replace(/[A-Z]/g,m=>"_"+m.toLowerCase())+"_entity";
 class VitodensExtraEditor extends VitodensThermostatEditor {
   _update(key,value){
     const c=this._config;
@@ -2583,7 +2624,7 @@ class VitodensExtraEditor extends VitodensThermostatEditor {
     if(key==="program"&&!Object.hasOwn(VITODENS_PROGRAMS,value))return;
     if(!["metric","program","title"].includes(key)){
       const f=this._fields.get(key);
-      if(!f||value&&!(typeof value==="string"&&new RegExp("^"+f.domain+"\\.[a-z0-9_]+$").test(value)))return;
+      if(!f||value&&!(typeof value==="string"&&/^[a-z0-9_]+\.[a-z0-9_]+$/.test(value)&&(Array.isArray(f.domain)?f.domain:[f.domain]).includes(value.split(".")[0])))return;
     }
     const current=c[key]??(key==="metric"?"outside":key==="program"?"all":"");
     if((value||"")===current)return;
@@ -2638,14 +2679,14 @@ class VitodensExtraEditor extends VitodensThermostatEditor {
     const lists=new Map();
     for(const [key,field] of this._fields){
       const {control,domain,hint,picker}=field,value=this._config[key]||"";
-      hint.textContent=value?"":"Automatisch erkennen";
+      hint.textContent=key==="price_entity"?"Optional: €/kWh, ct/kWh, €/MWh oder €/m³. Ohne Auswahl gilt die Preisquelle des Cockpits.":value?"":"Automatisch erkennen";
       if(picker){if(this._hass)control.hass=this._hass;if((control.value||"")!==value)control.value=value;continue;}
       if(!lists.has(domain))lists.set(domain,this._choices(domain));
       const rows=lists.get(domain),missing=value&&!rows.some(([id])=>id===value)?value:"";
       const signature=JSON.stringify([missing,rows]);
       if(field.signature!==signature){
         const option=(id,label)=>{const node=document.createElement("option");node.value=id;node.textContent=label;return node;};
-        const options=[option("","Automatisch erkennen")];
+        const options=[option("",key==="price_entity"?"Preisquelle des Cockpits":"Automatisch erkennen")];
         if(missing)options.push(option(missing,missing+" (nicht verfügbar)"));
         for(const [id,name] of rows)options.push(option(id,name===id?id:name+" · "+id));
         control.replaceChildren(...options);field.signature=signature;
