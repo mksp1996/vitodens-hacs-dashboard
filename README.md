@@ -1,12 +1,12 @@
 # Vitodens Cockpit – Home Assistant Integration
 
-**Version 2.14.2** · HACS Integration · eigener Sidebar-Eintrag
+**Version 2.15.0** · HACS Integration · eigener Sidebar-Eintrag
 
 Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Zusätzlich enthält die Integration eine eigenständige Lovelace-Karte für Thermostate.
 
 ## Installation / Update
 
-1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.14.2**.
+1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.15.0**.
 2. Home Assistant vollständig neu starten.
 3. Falls das Panel weiterhin leer bleibt: Browser hart neu laden (Strg+F5) bzw. App vollständig schließen und erneut öffnen.
 4. Einstellungen → Geräte & Dienste → Vitodens Cockpit prüfen, ob die Integration geladen ist.
@@ -30,7 +30,7 @@ display: both
 
 Bei abweichenden Entitäten können beispielsweise `room_entity: climate.raumthermostat`, `water_entity: climate.warmwasserthermostat`, `room_sensor: sensor.ist_raumtemperatur`, `water_sensor: sensor.warmwasserspeicher_temperatur`, `heating_mode_sensor`, `temperature_mode_sensor` und `water_status_sensor` in YAML angegeben werden. Bei expliziten Climate-Entitäten werden die zugehörigen optionalen Sensoren nur verwendet, wenn sie ebenfalls angegeben sind; sonst wird die Climate-Entität selbst verwendet.
 
-Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.14.2` hinzugefügt werden.
+Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.15.0` hinzugefügt werden.
 
 ## Lovelace-Karten
 
@@ -80,6 +80,22 @@ price_entity: sensor.gaspreis
 ```
 
 Der visuelle Editor unterstützt Titel, Zählerauswahl und optional einen eigenen Preissensor. Ohne explizite Entitäten gelten Zähler- und Preisquelle aus dem Cockpit. Die Verbrauchsseite bietet eine Auswahl kompatibler Preisentitäten und die manuelle Preiseingabe als Alternative. Ein eigener Zähler je Karte ermöglicht separate Verbräuche; ein einzelner Gesamtzähler kann Heizung und Warmwasser nicht trennen.
+
+## Brenner- und Taktanalyse (neu in 2.15.0)
+
+Der neue Tab **Taktanalyse** und die Karte **Vitodens Taktanalyse** werten Brennerstarts, Laufzeiten und Modulation aus.
+
+- **24 Stunden:** normale Recorder-Sensorhistorie von Brennerstatus, Modulation und (falls vorhanden) Optolink-Verbindung. Zeitstrahl, Starts und Laufzeit je Stunde, Durchschnitt und Liste vollständig beobachteter Brennerläufe. Kurze Läufe können mit einer frei wählbaren Grenze von 3, 5, 10 oder 15 Minuten ausgewertet werden (Standard: 5 Minuten).
+- **7 und 30 Tage:** ausschließlich Langzeitstatistik abgeschlossener Kalendertage in der Home-Assistant-Zeitzone. Starts und Laufzeit aus Statistik-Summen kumulativer Zähler; tägliche Modulation aus Mittelwert, Minimum und Maximum (wenn verfügbar). Die Laufzeit pro Start ist ein Quotient, keine exakte mittlere Brennerlaufdauer.
+- Unbekannte Zustände und Verbindungsunterbrechungen zählen nicht als Starts. Fehlende Daten werden gekennzeichnet. Ohne aufgezeichneten Verbindungsstatus können Lücken nicht zusätzlich anhand der Verbindung erkannt werden. Kurze Läufe sind kein Beleg für eine Störung oder einen bestimmten Wirkungsgrad.
+- Die Auswertung liest ausschließlich Daten und ändert keine Heizungsparameter. Für die längeren Zeiträume müssen Brennerstarts, Betriebsstunden und Modulation als passende Langzeitstatistiken vorhanden sein. Betriebsstunden benötigen eine bekannte Zeiteinheit.
+
+```yaml
+type: custom:vitodens-cycling-card
+title: Brenner- und Taktanalyse
+```
+
+Der visuelle Editor erlaubt optional die Zuordnung von `burner_entity`, `connection_entity`, `power_entity`, `starts_entity`, `runtime_entity`. Ohne Zuordnung werden die bekannten Cockpit-Entitäten verwendet.
 
 ## Neu in 2.9.4
 

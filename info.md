@@ -1,6 +1,6 @@
 # Vitodens Cockpit
 
-Version 2.14.2 – Home-Assistant-Integration mit eigener Cockpit-Seite.
+Version 2.15.0 – Home-Assistant-Integration mit eigener Cockpit-Seite.
 
 - FRITZ!Box-inspiriertes helles Kacheldesign
 - Live-Daten aus ESPHome/Home Assistant
@@ -19,3 +19,4 @@ Version 2.14.2 – Home-Assistant-Integration mit eigener Cockpit-Seite.
 - Vier weitere Lovelace-Karten (Brenner, Temperatur, Zeitpläne, Anlagenstatus) mit visuellen Editoren
 - Verbrauchsdashboard und Lovelace-Verbrauchskarte mit Sensorhistorie (24 h), Langzeitstatistik (7/30 Tage, 12 Monate), Zeitvergleich und optionaler Kostenschätzung
 - Preissensor oder Preishelfer als dynamische Preisquelle für den Verbrauch und die Verbrauchskarte
+- Brenner- und Taktanalyse mit Zeitstrahl, Laufzeiten, kurzen Brennerläufen, Modulation und eigener Lovelace-Karte

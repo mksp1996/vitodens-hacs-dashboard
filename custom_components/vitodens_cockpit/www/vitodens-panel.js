@@ -1854,7 +1854,7 @@ class VitodensCockpitPanel extends HTMLElement {
     if(this.isConnected!==false&&(this.kind==="consumption"||this._activePage==="consumption"))this._render();
   }
 
-  _consumptionChart(series,unit,bounds){
+  _consumptionChart(series,unit,bounds,labelText="Verbrauch"){
     const W=640,H=230,L=55,R=15,T=20,B=40,pw=W-L-R,ph=H-T-B;
     const max=Math.max(0,...series.map(p=>p.value??0)),step=max>0?Math.pow(10,Math.floor(Math.log10(max/4))):1,top=Math.max(step*4,Math.ceil(max/(step*4))*step*4);
     const fmt=v=>v.toLocaleString("de-DE",{maximumFractionDigits:4});
@@ -1868,7 +1868,7 @@ class VitodensCockpitPanel extends HTMLElement {
       else {const h=p.value/top*ph;bars+='<rect class="cons-bar'+(p.partial?" cons-partial":"")+'" x="'+x+'" y="'+(T+ph-Math.max(2,h))+'" width="'+w+'" height="'+Math.max(2,h)+'" rx="3"><title>'+this._escape(desc)+'</title></rect>';}
       if(i===0||i===series.length-1||(i%Math.ceil(series.length/5)===0&&i<series.length-2))labels+='<text x="'+(L+bw*(i+.5))+'" y="'+(H-15)+'" text-anchor="'+(i===0?"start":i===series.length-1?"end":"middle")+'">'+this._escape(label(p.at))+'</text>';
     });
-    return '<svg class="cons-chart" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Verbrauch je '+(bounds.period==="hour"?"Stunde":bounds.period==="day"?"Tag":"Monat")+' in '+this._escape(unit)+'"><text x="'+L+'" y="12">'+this._escape(unit)+'</text>'+grid+bars+labels+'</svg>';
+    return '<svg class="cons-chart" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="'+this._escape(labelText)+' je '+(bounds.period==="hour"?"Stunde":bounds.period==="day"?"Tag":"Monat")+' in '+this._escape(unit)+'"><text x="'+L+'" y="12">'+this._escape(unit)+'</text>'+grid+bars+labels+'</svg>';
   }
 
   // Recognize explicit EUR/cent rates only. Never infer a currency or price
@@ -1952,7 +1952,202 @@ class VitodensCockpitPanel extends HTMLElement {
     root.querySelectorAll("[data-cons-pref],[data-cons-entity],[data-cons-price]").forEach(input=>input.addEventListener("blur",()=>{if(this._scrollRenderQueued)setTimeout(()=>this._render(),0);}));
   }
 
+  // Recorder analysis is read-only. Count only observed OFF -> ON changes,
+  // and average only complete OFF -> ON -> OFF runs in the raw history.
+  _cyclePoints(rows,bounds,parse){
+    return (Array.isArray(rows)?rows:[]).map(r=>({at:this._historyTimestamp(r.last_changed||r.last_updated),value:parse(r.state,r.attributes)}))
+      .filter(p=>Number.isFinite(p.at)&&p.at<=bounds.end).sort((a,b)=>a.at-b.at);
+  }
+
+  _cycleSegments(points,bounds,connection=null){
+    const changes=new Map();
+    const add=(rows,key)=>{for(const r of rows){const at=Math.max(bounds.start,r.at);const event=changes.get(at)||{};event[key]=r.value;changes.set(at,event);}};
+    add(points,"value");if(connection)add(connection,"connection");
+    const times=[...new Set([bounds.start,bounds.end,...changes.keys()])].sort((a,b)=>a-b);
+    let value=null,conn=connection?null:1;const segments=[];
+    for(let i=0;i<times.length-1;i++){
+      const at=times[i],event=changes.get(at)||{};
+      if(Object.hasOwn(event,"value"))value=event.value;
+      if(Object.hasOwn(event,"connection"))conn=event.connection;
+      const v=conn===1?value:null,end=times[i+1],last=segments.at(-1);
+      if(last&&last.value===v)last.end=end;else segments.push({at,end,value:v});
+    }
+    return segments;
+  }
+
+  _cycleRawSummary(segments,bounds){
+    const starts=[],runs=[];let runningSince=null,previous=null,knownMs=0,onMs=0;
+    for(const s of segments){
+      const dur=s.end-s.at;
+      if(s.value!==null)knownMs+=dur;
+      if(s.value===1){onMs+=dur;if(previous===0){starts.push(s.at);runningSince=s.at;}}
+      if(s.value===0&&previous===1&&runningSince!==null){runs.push({at:runningSince,end:s.at,minutes:(s.at-runningSince)/60000});runningSince=null;}
+      if(s.value===null)runningSince=null;
+      previous=s.value;
+    }
+    const bins=bounds.slots.slice(bounds.n,-1).map((at,i)=>{
+      const end=bounds.slots[bounds.n+i+1],overlap=s=>Math.max(0,Math.min(end,s.end)-Math.max(at,s.at));
+      let known=0,on=0;
+      for(const s of segments){const ms=overlap(s);if(s.value!==null)known+=ms;if(s.value===1)on+=ms;}
+      const partial=known>0&&known<end-at;
+      return {at,end,starts:known?starts.filter(v=>v>=at&&v<end).length:null,hours:known?on/3600000:null,partial};
+    });
+    return {segments,starts,runs,knownMs,onMs,bins};
+  }
+
+  _cycleRuntimeScale(unit){
+    const u=String(unit||"").trim().toLowerCase();
+    return ({h:1,hr:1,hrs:1,hour:1,hours:1,stunden:1,stunde:1,min:1/60,s:1/3600,sec:1/3600,d:24})[u]??null;
+  }
+
+  _cycleLongSummary(result,job){
+    const {bounds,ids,runtimeScale}=job;
+    const counter=(key,scale)=>{
+      const source=ids[key]&&result?.[ids[key]];
+      const s=this._consumptionSeries(source,bounds).current;
+      const series=s.series.map(p=>({...p,value:p.value===null||scale===null||(key==="starts"&&Math.abs(p.value-Math.round(p.value))>1e-6)?null:p.value*scale}));
+      const known=series.filter(p=>p.value!==null);
+      return {series,known:known.length,total:known.length?known.reduce((sum,p)=>sum+p.value,0):null};
+    };
+    const starts=counter("starts",1),runtime=counter("runtime",runtimeScale);
+    const valid=v=>v!==null&&v>=0&&v<=100;
+    const raw=job.powerUnit==="%"&&ids.power&&Array.isArray(result?.[ids.power])?result[ids.power]:[];
+    const byDate=new Map(raw.map(r=>[this._historyTimestamp(r.start),r]));
+    const power=starts.series.map(({at,end})=>{
+      const r=byDate.get(at),v=this._historyNumeric(r?.mean),lo=this._historyNumeric(r?.min),hi=this._historyNumeric(r?.max);
+      return {at,end,value:valid(v)?v:null,min:valid(lo)?lo:null,max:valid(hi)?hi:null};
+    });
+    return {starts,runtime,power};
+  }
+
+  async _cycleLoad(job){
+    const {bounds,ids}=job;
+    try{
+      if(bounds.raw){
+        const bin=v=>v==="on"?1:v==="off"?0:null;
+        const percent=(v,attrs)=>{const n=this._historyNumeric(v);return job.powerUnit==="%"&&(!attrs?.unit_of_measurement||attrs.unit_of_measurement==="%")&&n!==null&&n>=0&&n<=100?n:null;};
+        const read=async key=>{
+          if(!ids[key])return {rows:[]};
+          try{
+            const path="history/period/"+encodeURIComponent(new Date(bounds.start).toISOString())+"?filter_entity_id="+encodeURIComponent(ids[key])+"&end_time="+encodeURIComponent(new Date(bounds.end).toISOString())+"&significant_changes_only=0";
+            const result=await this._hass.callApi("GET",path);
+            return {rows:Array.isArray(result?.[0])?result[0]:[]};
+          }catch{return {rows:[],error:true};}
+        };
+        const [burner,power,connection]=await Promise.all(["burner","power","connection"].map(read));
+        if(this._cycleJob!==job)return;
+        const conn=this._cyclePoints(connection.rows,bounds,bin),hasConn=conn.some(p=>p.value!==null);
+        const mask=hasConn?conn:null;
+        job.raw=this._cycleRawSummary(this._cycleSegments(this._cyclePoints(burner.rows,bounds,bin),bounds,mask),bounds);
+        job.power=this._cycleSegments(this._cyclePoints(power.rows,bounds,percent),bounds,mask);
+        job.connectionMissing=!hasConn;
+        job.rawErrors=[burner.error?"Brennerstatus":"",power.error?"Modulation":"",connection.error?"Verbindung":""].filter(Boolean);
+      }else{
+        const selected=[ids.starts,ids.runtime,ids.power].filter(Boolean);
+        if(selected.length){
+          const result=await this._hass.callWS({type:"recorder/statistics_during_period",start_time:new Date(bounds.slots[bounds.n]).toISOString(),end_time:new Date(bounds.end).toISOString(),statistic_ids:[...new Set(selected)],period:"day",types:["sum","mean","min","max"]});
+          if(this._cycleJob!==job)return;
+          job.long=this._cycleLongSummary(result,job);
+        }else job.long=this._cycleLongSummary({},job);
+      }
+    }catch{if(this._cycleJob!==job)return;job.error="Recorder-Daten konnten nicht geladen werden.";}
+    if(this._cycleJob!==job)return;
+    job.loading=false;job.savedAt=Date.now();
+    if(this.isConnected!==false&&(this.kind==="cycling"||this._activePage==="cycling"))this._render();
+  }
+
+  _cycleTimeAxis(bounds,L,W,H){
+    let out="";const n=bounds.raw?4:5;
+    for(let i=0;i<=n;i++){const at=bounds.start+(bounds.end-bounds.start)*i/n,x=L+(W-L-15)*i/n;out+='<text x="'+x+'" y="'+(H-9)+'" text-anchor="'+(i===0?"start":i===n?"end":"middle")+'">'+this._escape(this._historyFormatDate(at,bounds.raw?"24h":"7d"))+'</text>';}
+    return out;
+  }
+
+  _cycleTimeline(segments,bounds){
+    const W=640,H=75,L=12,R=15,span=bounds.end-bounds.start,width=W-L-R;
+    const rects=segments.map(s=>{const x=L+(s.at-bounds.start)/span*width,w=(s.end-s.at)/span*width,label=s.value===1?"Brenner an":s.value===0?"Brenner aus":"Keine bestätigten Daten";return '<rect class="cycle-segment '+(s.value===1?"on":s.value===0?"off":"unknown")+'" x="'+x+'" y="12" width="'+w+'" height="32"><title>'+this._escape(label+" · "+this._historyFormatDate(s.at,"24h",true)+" – "+this._historyFormatDate(s.end,"24h",true))+'</title></rect>';}).join("");
+    return '<svg class="cycle-chart" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Brennerstatus über 24 Stunden">'+rects+this._cycleTimeAxis(bounds,L,W,H)+'</svg><div class="cycle-legend"><span><i class="on"></i>Brenner an</span><span><i class="off"></i>Brenner aus</span><span><i class="unknown"></i>Unbekannt</span></div>';
+  }
+
+  _cyclePowerChart(data,bounds){
+    if(!data?.some(p=>p.value!==null))return '<div class="cons-empty">Keine Modulationswerte im gewählten Zeitraum vorhanden.</div>';
+    const W=640,H=235,L=45,R=15,T=14,B=35,ph=H-T-B,pw=W-L-R,span=bounds.end-bounds.start;
+    const x=t=>L+(t-bounds.start)/span*pw,y=v=>T+(100-v)*ph/100;
+    let grid="",graph="";
+    for(const v of [0,25,50,75,100])grid+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y(v)+'" y2="'+y(v)+'"/><text x="'+(L-6)+'" y="'+(y(v)+4)+'" text-anchor="end">'+v+' %</text>';
+    if(bounds.raw){
+      let previous=null,path="";
+      for(const p of data){if(p.value===null){previous=null;continue;}path+=(previous&&previous.end===p.at?" V"+y(p.value).toFixed(2):" M"+x(p.at).toFixed(2)+" "+y(p.value).toFixed(2))+" H"+x(p.end).toFixed(2);previous=p;}
+      graph='<path class="cycle-power-line" d="'+path+'"/>';
+    }else{
+      let path="",previous=null;
+      for(const p of data){if(p.value===null){previous=null;continue;}const xx=x((p.at+p.end)/2);
+        if(p.min!==null&&p.max!==null&&p.max>=p.min)graph+='<line class="cycle-range" x1="'+xx+'" x2="'+xx+'" y1="'+y(p.min)+'" y2="'+y(p.max)+'"/>';
+        graph+='<circle class="cycle-power-dot" cx="'+xx+'" cy="'+y(p.value)+'" r="3"><title>'+this._escape(this._historyFormatDate(p.at,"7d",true)+" · "+p.value.toLocaleString("de-DE",{maximumFractionDigits:1})+" %")+'</title></circle>';
+        path+=(previous===p.at?" L":" M")+xx.toFixed(2)+" "+y(p.value).toFixed(2);previous=p.end;
+      }
+      graph='<path class="cycle-power-line" d="'+path+'"/>'+graph;
+    }
+    return '<svg class="cycle-chart" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Brennermodulation in Prozent">'+grid+graph+this._cycleTimeAxis(bounds,L,W,H)+'</svg>';
+  }
+
+  _cycleMarkup(){
+    const range=this._cycleRange||"24h",ids=Object.fromEntries(["burner","connection","starts","runtime","power"].map(k=>[k,this._resolvedId(k)]));
+    let bounds=this._consumptionBounds(range),key=JSON.stringify([ids,range,bounds.raw?Math.floor(bounds.end/300000):bounds.end,this._unit("runtime"),this._unit("power")]);
+    let job=this._cycleJob;
+    if(!job||job.key!==key||!job.loading&&Date.now()-job.savedAt>300000){
+      this._cycleJob=job={key,ids,bounds,runtimeScale:this._cycleRuntimeScale(this._unit("runtime")),powerUnit:this._unit("power"),loading:true};
+      Promise.resolve().then(()=>{if(this._cycleJob===job&&this.isConnected!==false)this._cycleLoad(job);});
+    }
+    bounds=job.bounds;
+    const esc=v=>this._escape(String(v??"")),fmt=(v,d=1)=>v===null||!Number.isFinite(v)?"—":v.toLocaleString("de-DE",{maximumFractionDigits:d});
+    const connected=this._state("connection",""),burner=this._state("burner",""),power=this._historyNumeric(this._state("power",""));
+    const status=connected==="off"?"Verbindung getrennt":burner==="on"?"Brenner läuft":burner==="off"?"Brenner in Bereitschaft":"Brennerstatus unbekannt";
+    const head='<section class="panel cycle-panel"><div class="cons-head"><h2>'+esc(this._extraConfig?.title||"Brenner- und Taktanalyse")+'</h2><button data-cycle-refresh aria-label="Verlauf aktualisieren" title="Verlauf aktualisieren">'+this._icon("refresh")+'</button></div><div class="cycle-live '+(connected!=="off"&&burner==="on"?"active":"")+'"><span>'+this._icon("fire")+' '+esc(status)+'</span><strong>'+fmt(connected==="off"||job.powerUnit!=="%"||power===null||power<0||power>100?null:power)+' <small>%</small></strong></div><div class="cons-tabs">'+[["24h","24 Stunden"],["7d","7 Tage"],["30d","30 Tage"]].map(([v,label])=>'<button data-cycle-range="'+v+'" aria-pressed="'+(v===range)+'" class="'+(v===range?"active":"")+'">'+label+'</button>').join("")+'</div>';
+    if(job.loading||job.error)return head+'<div class="cons-empty" role="status">'+(job.loading?(bounds.raw?"Lade Recorder-Sensorhistorie …":"Lade Langzeitstatistiken …"):esc(job.error))+'</div></section>';
+    const tile=(label,v,unit,foot="")=>'<div class="cons-tile"><span>'+label+'</span><strong>'+fmt(v)+' <small>'+unit+'</small></strong>'+(foot?'<span>'+foot+'</span>':"")+'</div>';
+    let summary="",charts="",note="";
+    if(bounds.raw){
+      const r=job.raw,known=r.knownMs>0,full=r.knownMs>=bounds.end-bounds.start-1,avg=r.runs.length?r.runs.reduce((a,b)=>a+b.minutes,0)/r.runs.length:null,threshold=this._cycleThreshold||5,short=r.runs.filter(c=>c.minutes<threshold).length;
+      summary='<div class="cycle-kpis">'+tile(full?"Brennerstarts":"Erkannte Starts",known?r.starts.length:null,"",full?"24 Stunden":"Nur aufgezeichnete Übergänge")+tile(full?"Brennerlaufzeit":"Erfasste Laufzeit",known?r.onMs/3600000:null,"h")+tile("Ø vollständiger Brennerlauf",avg,"min",r.runs.length+" vollständig beobachtete Läufe")+tile("Zeitabdeckung",known?100*r.knownMs/(bounds.end-bounds.start):null,"%",full?"Brennerstatus vollständig":"Aufzeichnung unvollständig")+'</div>';
+      const pick='<div class="cycle-short-head"><strong>Kurze Brennerläufe</strong><label>Unter <select data-cycle-threshold>'+[3,5,10,15].map(v=>'<option value="'+v+'" '+(v===threshold?"selected":"")+'>'+v+' min</option>').join("")+'</select></label></div>';
+      const pct=r.runs.length?100*short/r.runs.length:null;
+      const shortCard='<div class="cycle-short">'+pick+'<strong class="cycle-short-value">'+(r.runs.length?short+" von "+r.runs.length:"—")+'</strong><div class="cycle-progress"><i style="width:'+(pct??0)+'%"></i></div><p class="cons-note">'+(pct===null?"Noch keine vollständig beobachteten Brennerläufe.":fmt(pct,0)+" % der vollständigen Läufe unter "+threshold+" Minuten.")+' Die Grenze ist frei gewählt und kein Störungs- oder Effizienznachweis.</p></div>';
+      charts='<h3>Brenneraktivität</h3>'+this._cycleTimeline(r.segments,bounds)+shortCard;
+      charts+='<div class="cycle-graphs"><div><h3>Starts je Stunde</h3>'+this._consumptionChart(r.bins.map(p=>({...p,value:p.starts})),"Starts",bounds,"Brennerstarts")+'</div><div><h3>Laufzeit je Stunde</h3>'+this._consumptionChart(r.bins.map(p=>({...p,value:p.hours===null?null:p.hours*60})),"min",bounds,"Brennerlaufzeit")+'</div></div><h3>Modulationsverlauf</h3>'+this._cyclePowerChart(job.power,bounds);
+      const recent=r.runs.slice(-8).reverse();
+      if(recent.length)charts+='<h3>Letzte vollständige Brennerläufe</h3><div class="cycle-recent">'+recent.map(run=>'<div><span>'+esc(this._historyFormatDate(run.at,"24h",true))+' – '+esc(this._historyFormatDate(run.end,"24h"))+'</span><strong class="'+(run.minutes<threshold?"short":"")+'">'+fmt(run.minutes)+' min</strong></div>').join("")+'</div>';
+      note='Recorder-Sensorhistorie · Nur bestätigte Zustandswechsel; Randläufe und unterbrochene Läufe zählen nicht zum Durchschnitt. '+(job.connectionMissing?"Verbindungsverlauf fehlt; Brennerzustände konnten nicht zusätzlich bestätigt werden. ":"")+(job.rawErrors.length?"Abruf fehlgeschlagen: "+job.rawErrors.join(", ")+". ":"")+(full?"":"Teilergebnisse sind keine vollständige Summe. Graue Balken: keine Daten, orangefarbene Balken: Teilintervalle.");
+    }else{
+      const r=job.long,fullStarts=r.starts.known===bounds.n,fullRuntime=r.runtime.known===bounds.n,ratio=fullStarts&&fullRuntime&&r.starts.total>0?r.runtime.total*60/r.starts.total:null;
+      summary='<div class="cycle-kpis">'+tile(fullStarts?"Brennerstarts":"Erfasste Starts",r.starts.total,"",r.starts.known+"/"+bounds.n+" Tage")+tile(fullRuntime?"Brennerlaufzeit":"Erfasste Laufzeit",r.runtime.total,"h",r.runtime.known+"/"+bounds.n+" Tage")+tile("Laufzeit pro Start",ratio,"min","Quotient aus Zählerwerten")+tile("Ø Starts pro erfasstem Tag",r.starts.known?r.starts.total/r.starts.known:null,"")+'</div>';
+      charts='<div class="cycle-graphs"><div><h3>Starts je Tag</h3>'+this._consumptionChart(r.starts.series,"Starts",bounds,"Brennerstarts")+'</div><div><h3>Laufzeit je Tag</h3>'+this._consumptionChart(r.runtime.series,"h",bounds,"Brennerlaufzeit")+'</div></div><h3>Modulation · Tagesmittel / Min–Max</h3>'+this._cyclePowerChart(r.power,bounds);
+      note='Recorder-Langzeitstatistik · abgeschlossene Kalendertage. Laufzeit pro Start ist eine Näherung aus Zählerdifferenzen, keine Auswertung einzelner Brennerläufe. Kurze Läufe sind ausschließlich aus der 24-Stunden-Sensorhistorie erkennbar. Fehlende Tage bleiben grau.'+(job.runtimeScale===null?" Betriebsstundenzähler benötigt eine Zeiteinheit (z. B. h).":"");
+    }
+    return head+summary+charts+'<p class="cons-note">'+esc(note)+'</p><p class="cons-note">'+esc(this._historyFormatDate(bounds.start,"7d",true)+" – "+this._historyFormatDate(bounds.end,"7d",true))+'</p></section>';
+  }
+
+  _bindCycling(){
+    const refresh=()=>{const old=this._forceRender;this._forceRender=true;try{this._render();}finally{this._forceRender=old;}},root=this.shadowRoot;
+    root.querySelector("[data-cycle-refresh]")?.addEventListener("click",()=>{this._cycleJob=null;refresh();});
+    root.querySelectorAll("[data-cycle-range]").forEach(b=>b.addEventListener("click",()=>{this._cycleRange=b.dataset.cycleRange;refresh();}));
+    root.querySelector("[data-cycle-threshold]")?.addEventListener("change",e=>{this._cycleThreshold=Number(e.target.value);refresh();});
+    root.querySelector("[data-cycle-threshold]")?.addEventListener("blur",()=>{if(this._scrollRenderQueued)setTimeout(()=>this._render(),0);});
+  }
+
   _styles() { return `
+    .cycle-panel{container-type:inline-size;min-width:0;margin:0 0 16px}.cycle-panel h3{margin:20px 0 8px;font-size:15px}
+    .cycle-live{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 18px;border:1px solid var(--line);border-radius:12px;background:var(--soft);color:var(--muted)}
+    .cycle-live.active{background:linear-gradient(120deg,#81441b,#b95d29);color:#fff3dc;border-color:#e87945}.cycle-live span{display:flex;gap:8px;align-items:center;font-weight:650}.cycle-live strong{font-size:23px;white-space:nowrap}.cycle-live small{font-size:13px}
+    .cycle-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.cycle-kpis .cons-tile{min-height:84px;align-content:center}
+    .cycle-chart{display:block;width:100%;background:var(--soft);border-radius:12px}.cycle-chart text{font-size:12px;fill:var(--muted)}.cycle-chart line{stroke:var(--line)}
+    .cycle-chart .cycle-power-line{fill:none;stroke:#e87945;stroke-width:2;stroke-linejoin:round;vector-effect:non-scaling-stroke}.cycle-chart .cycle-power-dot{fill:#e87945}.cycle-chart .cycle-range{stroke:#e87945;stroke-opacity:.55;stroke-width:3}
+    .cycle-segment.on,.cycle-legend .on{fill:#e87945;background:#e87945}.cycle-segment.off,.cycle-legend .off{fill:var(--brand);background:var(--brand)}.cycle-segment.unknown,.cycle-legend .unknown{fill:var(--muted);background:var(--muted);opacity:.45}
+    .cycle-legend{display:flex;flex-wrap:wrap;gap:10px 18px;margin:9px 0;color:var(--muted);font-size:12px}.cycle-legend span{display:flex;align-items:center;gap:6px}.cycle-legend i{width:12px;height:9px;border-radius:3px}
+    .cycle-short{background:var(--soft);border-radius:12px;padding:14px;margin:15px 0}.cycle-short-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.cycle-short-head label{font-size:12px;color:var(--muted)}.cycle-short-head select{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);padding:8px;border-radius:8px}.cycle-short-value{display:block;font-size:24px;margin:9px 0}.cycle-progress{height:8px;background:var(--line);border-radius:10px;overflow:hidden}.cycle-progress i{display:block;height:100%;background:#e29945;border-radius:inherit}
+    .cycle-graphs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.cycle-graphs>div{min-width:0}.cycle-recent{background:var(--soft);border-radius:12px;padding:0 12px}.cycle-recent>div{display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}.cycle-recent>div:last-child{border:0}.cycle-recent .short{color:#e29945}
+    @container(max-width:720px){.cycle-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.cycle-graphs{grid-template-columns:1fr}}
+    @container(max-width:450px){.cycle-chart text{font-size:15px}.cycle-live{padding:10px}.cycle-live strong{font-size:18px}}
+
     .cons-panel{container-type:inline-size;margin:0 0 16px;min-width:0}
     .cons-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
     .cons-head h2{margin:0}.cons-head button{padding:9px;min-width:42px}
@@ -2091,7 +2286,7 @@ class VitodensCockpitPanel extends HTMLElement {
     if(this._activeHistory?.thermoKey){this._scrollRenderQueued=true;this._refreshThermoDetail(this._forceRender);return;}
     if(this._weekDrag||this._thermoDrag||(!this._forceRender&&(this._scrollBusy()||this._activeHistory))){this._scrollRenderQueued=true;return;}
     const page = this._activePage || "overview";
-    const tabs = {overview:["Übersicht","view-dashboard-outline"],schema:["Anlage","home-outline"],heating:["Heizung","radiator"],curve:["Heizkurve","chart-line"],hotwater:["Warmwasser","water-outline"],consumption:["Verbrauch","chart-bar"],diagnostics:["Diagnose","pulse"],schedules:["Zeitpläne","calendar-clock"]};
+    const tabs = {overview:["Übersicht","view-dashboard-outline"],schema:["Anlage","home-outline"],heating:["Heizung","radiator"],curve:["Heizkurve","chart-line"],hotwater:["Warmwasser","water-outline"],consumption:["Verbrauch","chart-bar"],cycling:["Taktanalyse","chart-timeline-variant"],diagnostics:["Diagnose","pulse"],schedules:["Zeitpläne","calendar-clock"]};
     const m = (title,key,icon,color,unit,digits) => this._metric(title,key,icon,color,unit,digits);
     const metrics = (...items) => '<div class="metrics">'+items.join("")+'</div>';
     const outside = () => m("Außentemperatur","outside","weather-partly-cloudy","#478ed9","°C");
@@ -2119,14 +2314,15 @@ class VitodensCockpitPanel extends HTMLElement {
     if(page==="schedules") body = this._scheduleCard();
     if(page==="curve") body = this._curvePage();
     if(page==="consumption") body = this._consumptionMarkup();
+    if(page==="cycling") body = this._cycleMarkup();
     const previous = this.shadowRoot.activeElement;
-    if (previous && previous.matches && previous.matches("[data-schedule-input], [data-curve-input], [data-thermo-mode], [data-cons-pref], [data-cons-entity], [data-cons-price]") && !this._forceRender) {if(page==="consumption")this._scrollRenderQueued=true;return;}
+    if (previous && previous.matches && previous.matches("[data-schedule-input], [data-curve-input], [data-thermo-mode], [data-cons-pref], [data-cons-entity], [data-cons-price], [data-cycle-threshold]") && !this._forceRender) {if(page==="consumption"||page==="cycling")this._scrollRenderQueued=true;return;}
     this._scrollRenderQueued=false;
     const samePage=this._renderedPage===page,scrollTop=samePage?(this.scrollTop||0):0;
     const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
-    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>'+(page==="consumption"?(this._consumptionRange==="24h"?"Sensorhistorie":"Langzeitstatistik"):"Live-Daten")+' · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.14.2</footer></div>';
+    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>'+(page==="consumption"?(this._consumptionRange==="24h"?"Sensorhistorie":"Langzeitstatistik"):page==="cycling"?((this._cycleRange||"24h")==="24h"?"Sensorhistorie":"Langzeitstatistik"):"Live-Daten")+' · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.15.0</footer></div>';
     const main=this.shadowRoot.querySelector("main.page");
     const previousMarkers=samePage?this._thermoCapture(main):null;
     if(main){main.className=pageClass;if(samePage&&page==="overview")this._updateOverviewMarkup(main,markup);else main.innerHTML=markup;}
@@ -2150,6 +2346,7 @@ class VitodensCockpitPanel extends HTMLElement {
       });
     });
     if(page==="consumption")this._bindConsumption();
+    if(page==="cycling")this._bindCycling();
     this.shadowRoot.querySelector("[data-heater-picture]")?.addEventListener("change",e=>this._setHeaterPicture(e.target.value));
     this.shadowRoot.querySelector("[data-heater-picture]")?.addEventListener("blur",()=>{if(this._scrollRenderQueued)this._render();});
     this.shadowRoot.querySelectorAll("[data-heating-mode]").forEach(button=>button.addEventListener("click",()=>this._setHeatingMode(button.dataset.heatingMode)));
@@ -2452,6 +2649,7 @@ const VITODENS_TEMPERATURES={
 const VITODENS_CARD_FIELDS={
   burner:[["burner","Brennerstatus","binary_sensor"],["power","Brennerleistung","sensor"],["boiler","Kesseltemperatur","sensor"],["connection","Optolink-Verbindung","binary_sensor"],["fault","Heizungsstörung","binary_sensor"],["status","Heizstatus","sensor"]],
   temperature:[["entity","Temperatursensor","sensor"]],
+  cycling:[["burner","Brennerstatus","binary_sensor"],["connection","Optolink-Verbindung","binary_sensor"],["power","Modulation (Prozent)","sensor"],["starts","Brennerstarts (Zähler)","sensor"],["runtime","Betriebsstunden (Zähler)","sensor"]],
   consumption:[["entity","Gas- oder Energiezähler","sensor"],["price","Preissensor (optional)",["sensor","input_number","number"]]],
   status:[["status","Heizstatus","sensor"],["connection","Optolink-Verbindung","binary_sensor"],["fault","Heizungsstörung","binary_sensor"],["burner","Brennerstatus","binary_sensor"],["internalPump","Interne Pumpe","binary_sensor"],["dhwPump","Speicherladepumpe","binary_sensor"],["circulation","Zirkulationspumpe","binary_sensor"],["frost","Frostschutz","binary_sensor"]],
   schedule:[]
@@ -2462,6 +2660,7 @@ const VITODENS_EXTRA_CARDS={
   burner:["vitodens-burner-card","Vitodens Brenner","Animierte Brennerflamme, Leistung und Kesseltemperatur."],
   temperature:["vitodens-temperature-card","Vitodens Temperatur","Temperaturanzeige mit Recorder-Verlauf."],
   schedule:["vitodens-schedule-card","Vitodens Zeitpläne","Interaktives Wochenprogramm für Heizung, Warmwasser und Zirkulation."],
+  cycling:["vitodens-cycling-card","Vitodens Taktanalyse","Brennerstarts, Laufzeiten, Modulation und kurze Brennerläufe."],
   consumption:["vitodens-consumption-card","Vitodens Verbrauch","Gas- und Energieverbrauch mit automatischer Preisquelle."],
   status:["vitodens-status-card","Vitodens Anlagenstatus","Verbindung, Betriebszustand, Störungen und Pumpen."]
 };
@@ -2530,7 +2729,7 @@ class VitodensExtraCard extends VitodensCockpitPanel {
     this._render();
   }
   disconnectedCallback(){
-    super.disconnectedCallback();this._consumptionJob=null;this._closeExtraHistory();clearInterval(this._extraClock);this._extraClock=null;
+    super.disconnectedCallback();this._consumptionJob=null;this._cycleJob=null;this._closeExtraHistory();clearInterval(this._extraClock);this._extraClock=null;
   }
   set hass(hass){
     this._hass=hass;
@@ -2566,6 +2765,7 @@ class VitodensExtraCard extends VitodensCockpitPanel {
   }
   _extraMarkup(){
     if(this.kind==="consumption")return this._consumptionMarkup();
+    if(this.kind==="cycling")return this._cycleMarkup();
     if(this.kind==="burner")return this._burnerMarkup();
     if(this.kind==="temperature")return this._temperatureMarkup();
     if(this.kind==="status")return this._statusMarkup();
@@ -2591,7 +2791,7 @@ class VitodensExtraCard extends VitodensCockpitPanel {
   `;}
   _render(){
     if(!this._extraConfig||!this._hass||!this.shadowRoot||this.isConnected===false)return;
-    if(this._weekDrag||(!this._forceRender&&(this._scrollBusy()||this._activeHistory||this.shadowRoot.activeElement?.matches?.("[data-schedule-input], [data-cons-pref], [data-cons-entity], [data-cons-price]")))){this._scrollRenderQueued=true;return;}
+    if(this._weekDrag||(!this._forceRender&&(this._scrollBusy()||this._activeHistory||this.shadowRoot.activeElement?.matches?.("[data-schedule-input], [data-cons-pref], [data-cons-entity], [data-cons-price], [data-cycle-threshold]")))){this._scrollRenderQueued=true;return;}
     const markup=this._extraMarkup(),cls="page extra-card"+(this._isDark()?" dark":"")+(this.kind==="schedule"&&this._extraConfig.program!=="all"?" fixed-program":"");
     let main=this.shadowRoot.querySelector("main.page");
     this._scrollRenderQueued=false;
@@ -2602,6 +2802,7 @@ class VitodensExtraCard extends VitodensCockpitPanel {
     main._extraTitle=this._extraConfig.title;
     main._extraMarkup=markup;
     if(this.kind==="consumption")this._bindConsumption();
+    if(this.kind==="cycling")this._bindCycling();
     if(this.kind==="schedule"){
       this._bindWeek();
       main.querySelectorAll("[data-schedule-input]").forEach(input=>input.addEventListener("blur",()=>{if(this._scrollRenderQueued)setTimeout(()=>this._render(),0);}));
@@ -2614,6 +2815,7 @@ class VitodensBurnerCard extends VitodensExtraCard {static kind="burner";}
 class VitodensTemperatureCard extends VitodensExtraCard {static kind="temperature";static getStubConfig(){return {metric:"outside"};}}
 class VitodensScheduleCard extends VitodensExtraCard {static kind="schedule";static getStubConfig(){return {program:"all"};}}
 class VitodensConsumptionCard extends VitodensExtraCard {static kind="consumption";getCardSize(){return 7;}getGridOptions(){return {columns:12,min_columns:6,rows:"auto",min_rows:4};}}
+class VitodensCyclingCard extends VitodensExtraCard {static kind="cycling";getCardSize(){return 9;}getGridOptions(){return {columns:12,min_columns:6,rows:"auto",min_rows:4};}}
 class VitodensStatusCard extends VitodensExtraCard {static kind="status";}
 
 const vitodensExtraOption=(kind,key)=>kind==="temperature"||kind==="consumption"&&key==="entity"?"entity":kind==="schedule"?key:key.replace(/[A-Z]/g,m=>"_"+m.toLowerCase())+"_entity";
@@ -2697,7 +2899,7 @@ class VitodensExtraEditor extends VitodensThermostatEditor {
 }
 
 if(!customElements.get("vitodens-extra-card-editor"))customElements.define("vitodens-extra-card-editor",VitodensExtraEditor);
-for(const [kind,Card] of Object.entries({burner:VitodensBurnerCard,temperature:VitodensTemperatureCard,schedule:VitodensScheduleCard,status:VitodensStatusCard,consumption:VitodensConsumptionCard})){
+for(const [kind,Card] of Object.entries({burner:VitodensBurnerCard,temperature:VitodensTemperatureCard,schedule:VitodensScheduleCard,status:VitodensStatusCard,consumption:VitodensConsumptionCard,cycling:VitodensCyclingCard})){
   const [type,name,description]=VITODENS_EXTRA_CARDS[kind];
   if(!customElements.get(type))customElements.define(type,Card);
   if(typeof window!=="undefined"){
