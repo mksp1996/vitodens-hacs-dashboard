@@ -52,9 +52,20 @@ class VitodensCockpitPanel extends HTMLElement {
     this.addEventListener("scroll",scroll,passive);
     // Scroll events in the shadow tree do not cross its boundary.
     this.shadowRoot.addEventListener("scroll",scroll,passive);
+    if(!this.kind&&typeof setInterval==="function"){
+      let last="";
+      this._thermoClock=setInterval(()=>{
+        if(!this._hass||this.isConnected===false)return;
+        const now=this._weekNow(),stamp=now.day+":"+now.minute;
+        if(stamp===last)return;last=stamp;
+        if(this._activeHistory?.thermoKey||["overview","heating","hotwater"].includes(this._activePage))this._render();
+      },15000);
+      this._thermoClock?.unref?.();
+    }
   }
 
   disconnectedCallback() {
+    if(this._thermoClock!=null){clearInterval(this._thermoClock);this._thermoClock=null;}
     const h=this._scrollHandlers;
     if(!h)return;
     this.removeEventListener("touchstart",h.touchStart,true);
@@ -172,17 +183,17 @@ class VitodensCockpitPanel extends HTMLElement {
     };
   }
 
-  _scheduleEntity(type, index) {
+  _scheduleEntity(type, index, allowed=null) {
     const states = this._hass && this._hass.states || {};
     const def = this._scheduleDefinitions()[type];
     if (!def) return undefined;
     // Prefer the exact entity IDs from the user's ESPHome/Home Assistant setup.
     const configuredId = def.ids && def.ids[index];
-    if (configuredId && Object.prototype.hasOwnProperty.call(states, configuredId)) return configuredId;
+    if (configuredId && Object.prototype.hasOwnProperty.call(states, configuredId) && (!allowed||allowed(configuredId))) return configuredId;
     const day = ["Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag","Sonntag"][index];
     const expected = this._normalize(def.prefix + " " + day);
     const expectedId = expected.replace(/\s+/g, "_");
-    const entries = Object.entries(states).filter(([id]) => id.startsWith("text."));
+    const entries = Object.entries(states).filter(([id]) => id.startsWith("text.")&&(!allowed||allowed(id)));
     // ESPHome's YAML labels are the source of truth. Match the complete label
     // at the end of the HA friendly name or entity_id, allowing device prefixes.
     const exact = entries.filter(([id, entity]) => {
@@ -1267,6 +1278,40 @@ class VitodensCockpitPanel extends HTMLElement {
     return '<svg viewBox="0 0 220 188" aria-hidden="true" class="thermo-svg"><path class="thermo-track" d="'+this._thermoArc(135)+'"/><path class="thermo-fill" data-thermo-arc d="'+this._thermoArc(angle)+'" '+(!c.usable||angle===-135?'visibility="hidden"':"")+'/>'+Array.from({length:7},(_,i)=>{const a=-135+i*45,o=this._thermoPoint(a),r=a*Math.PI/180,x=110+94*Math.sin(r),y=99-94*Math.cos(r);return '<line class="thermo-tick" x1="'+o.x+'" y1="'+o.y+'" x2="'+x+'" y2="'+y+'"/>';}).join("")+(actual?'<circle class="thermo-actual-dot" cx="'+actual.x+'" cy="'+actual.y+'" r="4.3"/>':"")+'<circle data-thermo-knob class="thermo-knob" cx="'+target.x+'" cy="'+target.y+'" r="8" '+(!c.usable?'visibility="hidden"':"")+'/><circle data-thermo-knob-hit class="thermo-knob-hit" cx="'+target.x+'" cy="'+target.y+'" r="15" '+(c.locked?'visibility="hidden"':"")+'/>'+ (c.usable?'<text x="45" y="175" class="thermo-limit" text-anchor="middle">'+this._thermoFormat(c.min)+'°</text><text x="175" y="175" class="thermo-limit" text-anchor="middle">'+this._thermoFormat(c.max)+'°</text>':"")+'</svg>';
   }
 
+  // Show the saved program only: unsaved weekly-plan drafts must not
+  // change the thermostat's displayed schedule.
+  _thermoDaySchedule(key) {
+    if(!["roomClimate","dhwClimate"].includes(key))return "";
+    const type=key==="roomClimate"?"heating":"hotwater";
+    const now=this._weekNow(),day=this._weekDays()[now.day];
+    const title="Zeitprogramm heute"+(day?" · "+day:"");
+    const unavailable=message=>'<section class="thermo-day" aria-label="'+this._escape(title)+'"><div class="thermo-day-head"><strong>'+this._escape(title)+'</strong></div><p class="thermo-day-empty">'+this._escape(message)+'</p></section>';
+    if(!day||!Number.isFinite(now.minute)||now.minute<0||now.minute>=1440)return unavailable("Aktueller Tag nicht verfügbar.");
+    const id=this._thermoScheduleEntity(key,type,now.day),entity=id&&this._hass?.states?.[id];
+    if(!entity||entity.state==null||["unknown","unavailable"].includes(entity.state))return unavailable("Zeitprogramm nicht verfügbar.");
+    const raw=String(entity.state).trim(),slots=[];
+    if(raw&&raw!=="-"&&raw!=="--"){
+      for(const token of raw.split(/\s+/)){
+        const match=token.match(/^(\d{2}:\d{2})-(\d{2}:\d{2})$/);
+        if(!match)return unavailable("Zeitprogramm nicht lesbar.");
+        const start=this._weekMinute(match[1]),end=match[2]==="24:00"?1440:this._weekMinute(match[2]);
+        if(!Number.isFinite(start)||!Number.isFinite(end)||start>=end||start<(slots.at(-1)?.end??0)||slots.length>=4)return unavailable("Zeitprogramm nicht lesbar.");
+        slots.push({start,end});
+      }
+    }
+    const active=slots.some(p=>now.minute>=p.start&&now.minute<p.end);
+    const status=active?(type==="heating"?"Heizzeit laut Plan":"Warmwasserzeit laut Plan"):(type==="heating"?"Außerhalb der Heizzeit":"Außerhalb der Warmwasserzeit");
+    const time=this._weekTime(now.minute),range=p=>this._weekTime(p.start)+"–"+this._weekTime(p.end);
+    const label=title+": "+(slots.length?slots.map(range).join(", "):"Keine Zeitfenster")+". Jetzt "+time+". "+status;
+    const blocks=slots.map(p=>'<span class="thermo-day-block'+(now.minute>=p.start&&now.minute<p.end?' current':'')+'" style="left:'+p.start/14.4+'%;width:'+(p.end-p.start)/14.4+'%" title="'+range(p)+'"></span>').join("");
+    const list=slots.length?slots.map(p=>'<span class="thermo-day-window'+(now.minute>=p.start&&now.minute<p.end?' current':'')+'">'+range(p)+'</span>').join(""):'<span class="thermo-day-empty">Keine Zeitfenster</span>';
+    return '<section class="thermo-day" aria-label="'+this._escape(title)+'"><div class="thermo-day-head"><strong>'+this._escape(title)+'</strong><span>Jetzt '+time+'</span></div><div class="thermo-day-track" role="img" aria-label="'+this._escape(label)+'">'+blocks+'<i class="thermo-day-now" style="left:'+now.minute/14.4+'%" title="Jetzt '+time+'"></i></div><div class="thermo-day-axis" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div><div class="thermo-day-windows">'+list+'</div><p class="thermo-day-status'+(active?' active':'')+'">'+status+'</p></section>';
+  }
+
+  _thermoScheduleEntity(key,type,day) {
+    return this._scheduleEntity(type,day);
+  }
+
   _climate(key,title,detail=false) {
     const c=this._thermoSetting(key),value=c.pending?.value??c.target;
     const color=key==="dhwClimate"?"water":key==="reducedClimate"?"reduced":key==="comfortClimate"?"comfort":"room";
@@ -1282,7 +1327,7 @@ class VitodensCockpitPanel extends HTMLElement {
     const sliderAttr=c.usable?' role="slider" tabindex="'+(c.locked?"-1":"0")+'" aria-label="'+label+'" aria-valuemin="'+c.min+'" aria-valuemax="'+c.max+'" aria-valuenow="'+value+'" aria-valuetext="'+this._escape(this._thermoFormat(value)+" "+c.unit)+'" aria-disabled="'+c.locked+'"':"";
     const open=detail?"":'<button type="button" class="thermo-open-head" data-thermo-open="'+key+'" aria-label="'+label+' – Thermostat und Verlauf öffnen" title="Thermostat und Verlauf öffnen">'+this._icon("arrow-expand")+'</button>';
     const centerOpen=detail?"":'<button type="button" class="thermo-open-center" data-thermo-open="'+key+'" aria-label="'+label+' – Detailansicht öffnen" title="Thermostat und Verlauf öffnen"></button>';
-    return '<article class="thermo-card '+color+'" data-thermo-card="'+key+'"><header class="thermo-head"><span class="thermo-icon">'+this._icon(key==="dhwClimate"?"water-outline":key==="reducedClimate"?"weather-night":key==="comfortClimate"?"white-balance-sunny":"home-thermometer-outline")+'</span><div><h3>'+label+'</h3><span>'+description+'</span></div>'+open+'</header><div class="thermo-dial-wrap"><div class="thermo-dial '+(c.locked?"locked":"")+'" data-thermo-dial="'+key+'"'+sliderAttr+'>'+this._thermoDrawing(c,value)+'<div class="thermo-center"><span class="thermo-status" data-thermo-status>'+this._escape(status)+'</span><strong data-thermo-value>'+this._thermoFormat(value)+' <small>'+this._escape(c.unit)+'</small></strong><span class="thermo-current">'+(c.actual===null?"Solltemperatur":'<i></i> Ist '+this._thermoFormat(c.actual)+" "+this._escape(c.unit))+'</span></div></div>'+centerOpen+'</div><div class="thermo-buttons"><button data-thermo-step="'+key+'" data-direction="-1" aria-label="'+label+' senken" '+(c.locked||lower===value?"disabled":"")+'>−</button><span data-thermo-confirmed>'+ (c.pending?"Bestätigt: "+this._thermoFormat(c.target)+" "+this._escape(c.unit):"Sollwert")+'</span><button data-thermo-step="'+key+'" data-direction="1" aria-label="'+label+' erhöhen" '+(c.locked||upper===value?"disabled":"")+'>+</button></div>'+mode+'<p class="thermo-message" role="status">'+this._escape(!c.usable?"Regelbereich oder Sollwert nicht verfügbar.":this._thermoMessages[key]||"")+'</p></article>';
+    return '<article class="thermo-card '+color+'" data-thermo-card="'+key+'"><header class="thermo-head"><span class="thermo-icon">'+this._icon(key==="dhwClimate"?"water-outline":key==="reducedClimate"?"weather-night":key==="comfortClimate"?"white-balance-sunny":"home-thermometer-outline")+'</span><div><h3>'+label+'</h3><span>'+description+'</span></div>'+open+'</header><div class="thermo-dial-wrap"><div class="thermo-dial '+(c.locked?"locked":"")+'" data-thermo-dial="'+key+'"'+sliderAttr+'>'+this._thermoDrawing(c,value)+'<div class="thermo-center"><span class="thermo-status" data-thermo-status>'+this._escape(status)+'</span><strong data-thermo-value>'+this._thermoFormat(value)+' <small>'+this._escape(c.unit)+'</small></strong><span class="thermo-current">'+(c.actual===null?"Solltemperatur":'<i></i> Ist '+this._thermoFormat(c.actual)+" "+this._escape(c.unit))+'</span></div></div>'+centerOpen+'</div><div class="thermo-buttons"><button data-thermo-step="'+key+'" data-direction="-1" aria-label="'+label+' senken" '+(c.locked||lower===value?"disabled":"")+'>−</button><span data-thermo-confirmed>'+ (c.pending?"Bestätigt: "+this._thermoFormat(c.target)+" "+this._escape(c.unit):"Sollwert")+'</span><button data-thermo-step="'+key+'" data-direction="1" aria-label="'+label+' erhöhen" '+(c.locked||upper===value?"disabled":"")+'>+</button></div>'+mode+'<p class="thermo-message" role="status">'+this._escape(!c.usable?"Regelbereich oder Sollwert nicht verfügbar.":this._thermoMessages[key]||"")+'</p>'+this._thermoDaySchedule(key)+'</article>';
   }
 
   _thermoPreview(dial,c,value,preview) {
@@ -2223,6 +2268,16 @@ class VitodensCockpitPanel extends HTMLElement {
     .notice{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;margin-bottom:12px;border-radius:12px;background:var(--badbg);color:var(--bad)}
     footer{text-align:right;color:var(--muted);font-size:11px;margin:19px 0 0}
     .thermo-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start}.thermo-grid.three>.thermo-card:first-child{grid-column:1/-1;width:100%;max-width:330px;justify-self:center}.thermo-grid.single{grid-template-columns:minmax(0,1fr);margin-bottom:13px}.thermo-grid.single .thermo-card{max-width:330px;width:100%;justify-self:center}.thermo-card{min-width:0;background:var(--soft);border:1px solid var(--line);border-radius:16px;padding:12px;--dial-accent:#0d9b8b;--dial-current:#478ed9}.thermo-card.water{--dial-accent:#dd8853;--dial-current:#478ed9}.thermo-card.reduced{--dial-accent:#7895c8}.thermo-card.comfort{--dial-accent:#d8aa4d}.dark .thermo-card.room{--dial-accent:#66ddc2}.thermo-head{display:flex;align-items:center;gap:8px;margin:0 0 6px;min-width:0}.thermo-icon{display:grid;place-items:center;width:34px;height:34px;flex:none;border-radius:10px;color:var(--dial-accent);background:var(--surface);border:1px solid var(--line)}.thermo-icon ha-icon{--mdc-icon-size:18px}.thermo-head>div{min-width:0}.thermo-head h3{margin:0 0 2px;font-size:13px;font-weight:750;line-height:1.2;overflow-wrap:anywhere}.thermo-head>div>span{display:block;color:var(--muted);font-size:10px;line-height:1.2}.thermo-dial{width:100%;max-width:280px;margin:0 auto;position:relative;aspect-ratio:220/188;touch-action:pan-y pinch-zoom;user-select:none;cursor:pointer;outline:none}.thermo-dial.locked{cursor:default}.thermo-dial:focus-visible{outline:2px solid var(--brand);outline-offset:2px;border-radius:15px}.thermo-svg{width:100%;height:100%;display:block;touch-action:pan-y pinch-zoom}.thermo-track,.thermo-fill{fill:none;stroke-width:12;stroke-linecap:round}.thermo-track{stroke:var(--line)}.thermo-fill{stroke:var(--dial-accent)}.thermo-tick{stroke:var(--muted);stroke-width:1;opacity:.5}.thermo-knob{fill:var(--surface);stroke:var(--dial-accent);stroke-width:3}.thermo-knob-hit{fill:transparent;touch-action:none;cursor:grab}.thermo-actual-dot{fill:var(--dial-current);stroke:var(--surface);stroke-width:1.5}.thermo-limit{fill:var(--muted);font-size:10px;font-weight:500}.thermo-center{position:absolute;left:15%;right:15%;top:29%;display:flex;flex-direction:column;align-items:center;gap:4px;text-align:center;pointer-events:none;line-height:1.2}.thermo-status{font-size:11px;color:var(--muted);font-weight:650;max-width:100%;overflow-wrap:anywhere}.thermo-center strong{font-size:clamp(27px,3vw,39px);font-weight:760;letter-spacing:-1.6px;white-space:nowrap;line-height:1.1}.thermo-center strong small{font-size:13px;color:var(--muted);letter-spacing:0;font-weight:550;vertical-align:super}.thermo-current{font-size:11px;color:var(--muted);white-space:nowrap;display:flex;align-items:center;gap:5px}.thermo-current i{width:7px;height:7px;color:var(--dial-current)}.thermo-buttons{display:grid;grid-template-columns:36px minmax(0,1fr) 36px;gap:4px;align-items:center;margin-top:-3px}.thermo-buttons button{padding:0;min-height:36px;font-size:20px;line-height:1;border-radius:10px;background:var(--surface);color:var(--dial-accent)}.thermo-buttons>span{text-align:center;color:var(--muted);font-size:10px;line-height:1.2;overflow-wrap:anywhere}.thermo-mode{display:block;font-size:10px;color:var(--muted);margin-top:10px}.thermo-mode select{display:block;width:100%;min-width:0;max-width:100%;margin-top:4px;min-height:34px;padding:6px;border:1px solid var(--line);border-radius:9px;color:var(--ink);background:var(--surface);font:inherit;font-size:11px}.thermo-message{color:var(--muted);font-size:10px;margin:5px 0 0;line-height:1.3}.thermo-message:empty{display:none}.thermo-grid .thermo-card:first-child:only-child{width:100%}
+
+    .thermo-day{margin-top:12px;padding-top:12px;border-top:1px solid var(--line);min-width:0}
+    .thermo-day-head{display:flex;align-items:baseline;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;margin-bottom:8px;line-height:1.3}
+    .thermo-day-head strong{font-size:11px;color:var(--ink);font-weight:700}.thermo-day-head>span{font-size:10px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+    .thermo-day-track{position:relative;height:22px;border-radius:6px;border:1px solid var(--line);background:repeating-linear-gradient(to right,transparent 0,transparent calc(25% - 1px),var(--line) calc(25% - 1px),var(--line) 25%),var(--surface);margin:0 1px}
+    .thermo-day-block{position:absolute;top:3px;bottom:3px;border-radius:3px;background:var(--dial-accent);opacity:.63;min-width:1px}.thermo-day-block.current{opacity:1;box-shadow:inset 0 0 0 1px var(--ink)}
+    .thermo-day-now{display:block;position:absolute;top:-3px;bottom:-3px;height:auto;width:2px;transform:translateX(-1px);background:var(--ink);border-radius:1px;z-index:1;box-shadow:0 0 0 1px var(--soft);pointer-events:none}
+    .thermo-day-axis{display:flex;justify-content:space-between;color:var(--muted);font-size:9px;font-variant-numeric:tabular-nums;line-height:1.3;margin:5px 0 7px}
+    .thermo-day-windows{display:flex;flex-wrap:wrap;gap:4px}.thermo-day-window{font-size:10px;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:3px 5px}
+    .thermo-day-window.current{border-color:var(--dial-accent);font-weight:650}.thermo-day-status,.thermo-day-empty{font-size:10px;line-height:1.4;color:var(--muted);margin:6px 0 0;overflow-wrap:anywhere}.thermo-day-status.active{color:var(--dial-accent);font-weight:650}.thermo-day-windows .thermo-day-empty{margin:0}
     .thermo-head{position:relative;padding-right:24px}.thermo-open-head{position:absolute;inset:0;display:flex;align-items:center;justify-content:flex-end;background:transparent!important;border:0!important;padding:0 2px;color:var(--muted);cursor:pointer}.thermo-open-head ha-icon{--mdc-icon-size:16px}.thermo-open-head:hover{color:var(--brand)}.thermo-dial-wrap{position:relative;width:100%;max-width:280px;margin:0 auto}.thermo-open-center{position:absolute;top:30%;left:28%;width:44%;height:36%;background:transparent!important;border:0!important;min-height:0;padding:0;cursor:zoom-in;touch-action:pan-y pinch-zoom;border-radius:20px}.thermo-open-center:focus-visible,.thermo-open-head:focus-visible{outline:2px solid var(--brand);outline-offset:2px}.thermo-detail-holder{max-width:450px;margin:14px auto 22px}.thermo-detail-holder>.thermo-card{max-width:none;width:100%;padding:16px;border-radius:18px}.thermo-detail-holder .thermo-head{display:none}.thermo-detail-holder .thermo-dial-wrap,.thermo-detail-holder .thermo-dial{max-width:390px}.thermo-detail-holder .thermo-center{gap:7px}.thermo-detail-holder .thermo-center strong{font-size:clamp(38px,8vw,60px)}.thermo-detail-holder .thermo-center strong small{font-size:17px}.thermo-detail-holder .thermo-current,.thermo-detail-holder .thermo-status{font-size:14px}.thermo-detail-holder .thermo-buttons{grid-template-columns:46px minmax(0,1fr) 46px}.thermo-detail-holder .thermo-buttons button{min-height:44px;font-size:25px}.thermo-detail-holder .thermo-buttons>span,.thermo-detail-holder .thermo-mode,.thermo-detail-holder .thermo-message{font-size:12px}.thermo-detail-holder .thermo-mode select{font-size:14px;min-height:40px}.thermo-history-title{margin:0 0 8px;font-size:18px}.thermostat-dialog .history-range{margin-top:8px}.history-target{stroke:#d98b42;stroke-width:2;stroke-dasharray:6 4;fill:none;stroke-linejoin:round;vector-effect:non-scaling-stroke}.history-target-point{fill:#d98b42;fill-opacity:.6}.history-target-point:hover{fill-opacity:1}.history-legend i.target{background:transparent;border-top:2px dashed #d98b42;height:0}.thermo-history-note{margin-top:8px}.thermostat-dialog{overscroll-behavior:contain}.thermostat-dialog>.history-head{position:sticky;top:-1px;z-index:5;background:var(--surface);padding-bottom:8px}.thermostat-dialog button{touch-action:manipulation}.thermostat-dialog .thermo-open-center{touch-action:pan-y pinch-zoom}@media(max-width:450px){.thermo-detail-holder>.thermo-card{padding:10px}.thermo-detail-holder .thermo-center strong{font-size:clamp(32px,10vw,50px)}.thermo-detail-holder .thermo-status,.thermo-detail-holder .thermo-current{font-size:12px}.thermo-detail-holder .thermo-center{gap:4px}.thermo-head{padding-right:18px}.thermo-open-head ha-icon{--mdc-icon-size:13px}}
     @media(max-width:700px){.thermo-card{padding:9px}.thermo-head h3{font-size:12px}.thermo-head>div>span{font-size:9px}.thermo-icon{width:28px;height:28px}.thermo-icon ha-icon{--mdc-icon-size:16px}.thermo-center strong{font-size:clamp(24px,6.6vw,35px)}.thermo-center strong small{font-size:11px}.thermo-status,.thermo-current{font-size:10px}.thermo-buttons{grid-template-columns:34px minmax(0,1fr) 34px}.thermo-buttons button{min-height:38px}.thermo-grid{gap:7px}}
     @media(max-width:350px){.thermo-grid:not(.single){grid-template-columns:1fr}.thermo-grid.three>.thermo-card:first-child{grid-column:auto}.thermo-card{max-width:280px;width:100%;justify-self:center}}
@@ -2322,7 +2377,7 @@ class VitodensCockpitPanel extends HTMLElement {
     const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
-    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>'+(page==="consumption"?(this._consumptionRange==="24h"?"Sensorhistorie":"Langzeitstatistik"):page==="cycling"?((this._cycleRange||"24h")==="24h"?"Sensorhistorie":"Langzeitstatistik"):"Live-Daten")+' · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.15.0</footer></div>';
+    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>'+(page==="consumption"?(this._consumptionRange==="24h"?"Sensorhistorie":"Langzeitstatistik"):page==="cycling"?((this._cycleRange||"24h")==="24h"?"Sensorhistorie":"Langzeitstatistik"):"Live-Daten")+' · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.15.1</footer></div>';
     const main=this.shadowRoot.querySelector("main.page");
     const previousMarkers=samePage?this._thermoCapture(main):null;
     if(main){main.className=pageClass;if(samePage&&page==="overview")this._updateOverviewMarkup(main,markup);else main.innerHTML=markup;}
@@ -2421,7 +2476,22 @@ class VitodensThermostatCard extends VitodensCockpitPanel {
     return overrides&&Object.hasOwn(overrides,key)?overrides[key]||undefined:super._resolvedId(key);
   }
 
-  getCardSize() { return this._cardConfig?.display==="both"?7:5; }
+  _thermoScheduleEntity(key,type,day) {
+    const explicit=this._cardConfig?.overrides?.[key], auto=super._resolvedId(key);
+    if(!explicit)return super._thermoScheduleEntity(key,type,day);
+    const registry=this._hass?.entities,device=registry?.[explicit]?.device_id;
+    if(device){
+      const same=id=>registry[id]?.device_id===device;
+      const scoped=this._scheduleEntity(type,day,same);
+      if(scoped)return scoped;
+      // Do not display another appliance's schedule when the registry identifies it.
+      const candidate=super._thermoScheduleEntity(key,type,day);
+      if(candidate&&registry[candidate]?.device_id)return undefined;
+    }
+    return explicit===auto?super._thermoScheduleEntity(key,type,day):undefined;
+  }
+
+  getCardSize() { return this._cardConfig?.display==="both"?8:6; }
   getGridOptions() { return {columns:12,min_columns:6,rows:"auto",min_rows:4}; }
 
   connectedCallback() { super.connectedCallback();this._render(); }

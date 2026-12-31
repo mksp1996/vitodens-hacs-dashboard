@@ -1,12 +1,12 @@
 # Vitodens Cockpit – Home Assistant Integration
 
-**Version 2.15.0** · HACS Integration · eigener Sidebar-Eintrag
+**Version 2.15.1** · HACS Integration · eigener Sidebar-Eintrag
 
 Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Zusätzlich enthält die Integration eine eigenständige Lovelace-Karte für Thermostate.
 
 ## Installation / Update
 
-1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.15.0**.
+1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.15.1**.
 2. Home Assistant vollständig neu starten.
 3. Falls das Panel weiterhin leer bleibt: Browser hart neu laden (Strg+F5) bzw. App vollständig schließen und erneut öffnen.
 4. Einstellungen → Geräte & Dienste → Vitodens Cockpit prüfen, ob die Integration geladen ist.
@@ -30,7 +30,11 @@ display: both
 
 Bei abweichenden Entitäten können beispielsweise `room_entity: climate.raumthermostat`, `water_entity: climate.warmwasserthermostat`, `room_sensor: sensor.ist_raumtemperatur`, `water_sensor: sensor.warmwasserspeicher_temperatur`, `heating_mode_sensor`, `temperature_mode_sensor` und `water_status_sensor` in YAML angegeben werden. Bei expliziten Climate-Entitäten werden die zugehörigen optionalen Sensoren nur verwendet, wenn sie ebenfalls angegeben sind; sonst wird die Climate-Entität selbst verwendet.
 
-Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.15.0` hinzugefügt werden.
+Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.15.1` hinzugefügt werden.
+
+## Tageszeitprogramme unter Thermostaten (neu in 2.15.1)
+
+Hauptthermostat und Warmwasser zeigen das gespeicherte Zeitprogramm des aktuellen Wochentags direkt unter der Sollwertsteuerung, auch in der eigenständigen Thermostatkarte und Detailansicht. Die 24-Stunden-Leiste zeigt alle Zeitfenster, markiert die aktuelle Uhrzeit (Home-Assistant-Zeitzone) und hebt das gerade gültige Fenster hervor. Die Zeiten kennzeichnen das Programm, nicht den tatsächlichen Brennerbetrieb. Unbestätigte Entwürfe werden nicht angezeigt. Fehlende Zeitpläne werden als nicht verfügbar gekennzeichnet.
 
 ## Lovelace-Karten
 
