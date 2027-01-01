@@ -2418,9 +2418,9 @@ class VitodensCockpitPanel extends HTMLElement {
     .menu-toggle{display:grid;place-items:center;padding:0;width:42px;height:42px;flex:none}.menu-toggle ha-icon{--mdc-icon-size:24px}
     .connection,.pill{display:inline-flex;align-items:center;gap:7px;border-radius:40px;padding:7px 11px;font-size:12px;font-weight:650;background:var(--goodbg);color:var(--good);white-space:nowrap}
     i{display:inline-block;width:7px;height:7px;background:currentColor;border-radius:50%;flex:none}.bad{background:var(--badbg);color:var(--bad)}.neutral{background:var(--soft);color:var(--muted)}
-    .nav{display:flex;flex-flow:row nowrap;gap:5px;max-width:100%;overflow-x:auto;scrollbar-width:thin;padding:5px;background:var(--surface);border:1px solid var(--line);border-radius:16px;margin-bottom:27px}
-    .nav button{display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;flex:1 0 auto;background:transparent;color:var(--muted);border:0;border-radius:11px;padding:11px 16px}
-    .nav button.active{background:var(--goodbg);color:var(--brand);font-weight:750}.nav button:hover{background:var(--soft)}
+    .nav{display:flex;flex-flow:row nowrap;gap:5px;max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;overscroll-behavior-x:contain;overflow-anchor:none;scroll-behavior:auto;padding:5px;background:var(--surface);border:1px solid var(--line);border-radius:16px;margin-bottom:27px}
+    .nav button{display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;flex:1 0 auto;background:transparent;color:var(--muted);border:0;border-radius:11px;padding:11px 16px;font-weight:700}
+    .nav button.active{background:var(--goodbg);color:var(--brand)}.nav button:hover{background:var(--soft)}
     .titlebar{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:17px}.titlebar h1{font-size:clamp(25px,3vw,34px);letter-spacing:-1.1px;margin:0;font-weight:750}.titlebar>span{font-size:12px;color:var(--muted);text-align:right}
     .hero{border-radius:23px;background:linear-gradient(112deg,#123c40,#14695e);color:#eafaf4;padding:clamp(21px,3vw,34px);display:grid;grid-template-columns:minmax(0,1fr) clamp(104px,15vw,172px) minmax(0,1fr);gap:clamp(12px,2vw,24px);align-items:center;margin-bottom:18px;box-shadow:0 8px 26px #12594d22}
     .hero{position:relative;isolation:isolate;transition:color 900ms ease-in-out,box-shadow 900ms ease-in-out}
@@ -2502,6 +2502,58 @@ class VitodensCockpitPanel extends HTMLElement {
     return '<div class="hero-flame"><div class="hero-flame-stage" aria-hidden="true"><div class="hero-flame-idle">'+this._icon("fire")+'</div><div class="hero-flame-size" style="--flame-scale:'+scale.toFixed(3)+'"><div class="hero-flame-flicker"><span class="hero-flame-outer">'+this._icon("fire")+'</span><span class="hero-flame-core">'+this._icon("fire")+'</span></div></div></div><div class="hero-flame-readout"><span>Brennerleistung</span><strong class="hero-flame-value">'+label+'</strong></div></div>';
   }
 
+  _patchLiveHero(hero,nextHero) {
+    const selectors=["h2","p",".hero-chip",".hero-reading strong",".hero-meter span",".hero-flame-size",".hero-flame-value"];
+    const pairs=selectors.map(selector=>[hero.querySelector(selector),nextHero.querySelector(selector)]);
+    if(pairs.some(pair=>!pair[0]||!pair[1]))return false;
+    for(const [current,next] of pairs){
+      if(current.innerHTML!==next.innerHTML)current.innerHTML=next.innerHTML;
+      if(current.className!==next.className)current.className=next.className;
+      if(current.style.cssText!==next.style.cssText)current.style.cssText=next.style.cssText;
+    }
+    if(hero.className!==nextHero.className)hero.className=nextHero.className;
+    return true;
+  }
+
+  _updatePanelMarkup(main,markup,keepHero) {
+    // Never detach the horizontal navigation: restoring scrollLeft after
+    // replacing it interrupts native scrollbar drags, focus and touch momentum.
+    const shell=main.querySelector?.(".shell"),nav=shell?.querySelector(".nav");
+    if(!nav||nav.parentElement!==shell||!main.ownerDocument){main.innerHTML=markup;return false;}
+    const template=main.ownerDocument.createElement("template");
+    template.innerHTML=markup;
+    const nextShell=template.content.firstElementChild,nextNav=nextShell?.querySelector(".nav");
+    if(!nextNav||nextNav.parentElement!==nextShell){main.innerHTML=markup;return false;}
+    const oldTabs=[...nav.querySelectorAll("[data-page]")],newTabs=[...nextNav.querySelectorAll("[data-page]")];
+    if(oldTabs.length!==newTabs.length||oldTabs.some((tab,i)=>tab.dataset.page!==newTabs[i].dataset.page)){
+      main.innerHTML=markup;return false;
+    }
+    // Only the active state changes. Retained buttons keep their event
+    // listeners, dimensions, and focus throughout live updates.
+    for(let i=0;i<oldTabs.length;i++){
+      const tab=oldTabs[i],next=newTabs[i];
+      if(tab.className!==next.className)tab.className=next.className;
+      const current=next.getAttribute("aria-current");
+      if(current){if(tab.getAttribute("aria-current")!==current)tab.setAttribute("aria-current",current);}
+      else if(tab.hasAttribute("aria-current"))tab.removeAttribute("aria-current");
+    }
+    const retained=new Map([[nextNav,nav]]);
+    if(keepHero){
+      const hero=shell.querySelector(".hero"),nextHero=nextShell.querySelector(".hero");
+      if(hero&&nextHero&&hero.parentElement===shell&&nextHero.parentElement===nextShell&&this._patchLiveHero(hero,nextHero))retained.set(nextHero,hero);
+    }
+    const keep=new Set(retained.values());
+    for(const child of [...shell.childNodes])if(!keep.has(child))child.remove();
+    // Insert fresh siblings around the retained anchors without moving them.
+    const children=[...nextShell.childNodes];
+    for(let i=0;i<children.length;i++){
+      const child=children[i];if(retained.has(child))continue;
+      const nextAnchor=children.slice(i+1).find(n=>retained.has(n));
+      if(nextAnchor)shell.insertBefore(child,retained.get(nextAnchor));else shell.appendChild(child);
+    }
+    return true;
+  }
+
   _updateOverviewMarkup(main, markup) {
     // Keep the hero and its colored elements connected across live HA updates.
     // Replacing them would restart or cancel the CSS crossfade on every update.
@@ -2511,15 +2563,7 @@ class VitodensCockpitPanel extends HTMLElement {
     template.innerHTML=markup;
     const nextShell=template.content.firstElementChild,nextHero=nextShell?.querySelector(".hero");
     if(!nextHero||nextHero.parentElement!==nextShell){main.innerHTML=markup;return;}
-    const selectors=["h2","p",".hero-chip",".hero-reading strong",".hero-meter span",".hero-flame-size",".hero-flame-value"];
-    const pairs=selectors.map(selector=>[hero.querySelector(selector),nextHero.querySelector(selector)]);
-    if(pairs.some(pair=>!pair[0]||!pair[1])){main.innerHTML=markup;return;}
-    for(const [current,next] of pairs){
-      if(current.innerHTML!==next.innerHTML)current.innerHTML=next.innerHTML;
-      if(current.className!==next.className)current.className=next.className;
-      if(current.style.cssText!==next.style.cssText)current.style.cssText=next.style.cssText;
-    }
-    if(hero.className!==nextHero.className)hero.className=nextHero.className;
+    if(!this._patchLiveHero(hero,nextHero)){main.innerHTML=markup;return;}
     for(const child of [...shell.childNodes])if(child!==hero)child.remove();
     let before=true;
     for(const child of [...nextShell.childNodes]){
@@ -2570,27 +2614,32 @@ class VitodensCockpitPanel extends HTMLElement {
     const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
-    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>'+(page==="consumption"?(this._consumptionRange==="24h"?"Sensorhistorie":"Langzeitstatistik"):page==="cycling"?((this._cycleRange||"24h")==="24h"?"Sensorhistorie":"Langzeitstatistik"):page==="optimization"?((this._optRange||"24h")==="24h"?"Sensorhistorie":"Langzeitstatistik"):"Live-Daten")+' · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.16.0</footer></div>';
+    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>'+(page==="consumption"?(this._consumptionRange==="24h"?"Sensorhistorie":"Langzeitstatistik"):page==="cycling"?((this._cycleRange||"24h")==="24h"?"Sensorhistorie":"Langzeitstatistik"):page==="optimization"?((this._optRange||"24h")==="24h"?"Sensorhistorie":"Langzeitstatistik"):"Live-Daten")+' · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.16.1</footer></div>';
     const main=this.shadowRoot.querySelector("main.page");
     const previousMarkers=samePage?this._thermoCapture(main):null;
-    if(main){main.className=pageClass;if(samePage&&page==="overview")this._updateOverviewMarkup(main,markup);else main.innerHTML=markup;}
+    let navRetained=false;
+    if(main){main.className=pageClass;navRetained=this._updatePanelMarkup(main,markup,samePage&&page==="overview");}
     else this.shadowRoot.innerHTML='<style>'+this._styles()+'</style><main class="'+pageClass+'">'+markup+'</main>';
     this._thermoAnimate(this.shadowRoot.querySelector("main.page"),previousMarkers);
     this._renderedPage=page;
     this.scrollTop=scrollTop;
 
-    this.shadowRoot.querySelector(".nav").scrollLeft=navScroll;
+    if(!navRetained){const nav=this.shadowRoot.querySelector(".nav");if(nav&&nav.scrollLeft!==navScroll)nav.scrollLeft=navScroll;}
     this.shadowRoot.querySelector("[data-dismiss]")?.addEventListener("click",()=>{this._notice="";this._render();});
     const menuToggle = this.shadowRoot.querySelector(".menu-toggle");
     if (menuToggle) menuToggle.addEventListener("click", () => {
       this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
     });
     this.shadowRoot.querySelectorAll("[data-page]").forEach(button => {
+      if(button._vitodensPageBound)return;
+      button._vitodensPageBound=true;
       button.addEventListener("click", () => {
+        const from=this._activePage||"overview";
         this._activePage = button.dataset.page;
-        if (!this._weekSaving && this._activePage==="schedules" && page==="hotwater") this._scheduleType="hotwater";
-        if (!this._weekSaving && this._activePage==="schedules" && page==="heating") this._scheduleType="heating";
-        this._forceRender=true; this._render(); this._forceRender=false;
+        if (!this._weekSaving && this._activePage==="schedules" && from==="hotwater") this._scheduleType="hotwater";
+        if (!this._weekSaving && this._activePage==="schedules" && from==="heating") this._scheduleType="heating";
+        const force=this._forceRender;this._forceRender=true;
+        try{this._render();}finally{this._forceRender=force;}
       });
     });
     if(page==="consumption")this._bindConsumption();

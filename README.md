@@ -1,12 +1,12 @@
 # Vitodens Cockpit – Home Assistant Integration
 
-**Version 2.16.0** · HACS Integration · eigener Sidebar-Eintrag
+**Version 2.16.1** · HACS Integration · eigener Sidebar-Eintrag
 
 Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Zusätzlich enthält die Integration eine eigenständige Lovelace-Karte für Thermostate.
 
 ## Installation / Update
 
-1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.16.0**.
+1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.16.1**.
 2. Home Assistant vollständig neu starten.
 3. Falls das Panel weiterhin leer bleibt: Browser hart neu laden (Strg+F5) bzw. App vollständig schließen und erneut öffnen.
 4. Einstellungen → Geräte & Dienste → Vitodens Cockpit prüfen, ob die Integration geladen ist.
@@ -30,7 +30,7 @@ display: both
 
 Bei abweichenden Entitäten können beispielsweise `room_entity: climate.raumthermostat`, `water_entity: climate.warmwasserthermostat`, `room_sensor: sensor.ist_raumtemperatur`, `water_sensor: sensor.warmwasserspeicher_temperatur`, `heating_mode_sensor`, `temperature_mode_sensor` und `water_status_sensor` in YAML angegeben werden. Bei expliziten Climate-Entitäten werden die zugehörigen optionalen Sensoren nur verwendet, wenn sie ebenfalls angegeben sind; sonst wird die Climate-Entität selbst verwendet.
 
-Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.16.0` hinzugefügt werden.
+Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.16.1` hinzugefügt werden.
 
 ## Tageszeitprogramme unter Thermostaten (neu in 2.15.1)
 
@@ -84,6 +84,10 @@ price_entity: sensor.gaspreis
 ```
 
 Der visuelle Editor unterstützt Titel, Zählerauswahl und optional einen eigenen Preissensor. Ohne explizite Entitäten gelten Zähler- und Preisquelle aus dem Cockpit. Die Verbrauchsseite bietet eine Auswahl kompatibler Preisentitäten und die manuelle Preiseingabe als Alternative. Ein eigener Zähler je Karte ermöglicht separate Verbräuche; ein einzelner Gesamtzähler kann Heizung und Warmwasser nicht trennen.
+
+## Navigation (2.16.1)
+
+Die horizontale Tab-Leiste bleibt bei Sensoraktualisierungen und Seitenwechseln unverändert im Dokument. Dadurch werden Scrollposition, laufende Wischbewegungen und Fokus nicht mehr durch Neurendern der Seiteninhalte unterbrochen.
 
 ## Heizungsoptimierung (neu in 2.16.0)
 
