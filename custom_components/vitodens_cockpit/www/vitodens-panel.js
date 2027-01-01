@@ -2179,7 +2179,199 @@ class VitodensCockpitPanel extends HTMLElement {
     root.querySelector("[data-cycle-threshold]")?.addEventListener("blur",()=>{if(this._scrollRenderQueued)setTimeout(()=>this._render(),0);});
   }
 
+  // Read-only optimization: adjacent periods, raw states for 24h and
+  // completed daily Recorder statistics for longer ranges.
+  _optDate(at){
+    const zone=this._hass?.config?.time_zone||"UTC";
+    const p=Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(at).map(v=>[v.type,v.value]));
+    return p.year+"-"+p.month+"-"+p.day;
+  }
+  _optBounds(range,change="",now=Date.now()){
+    const fallback=this._consumptionBounds(range,now);
+    if(range==="24h"||!change)return fallback;
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(change)||change>this._optDate(fallback.start))return fallback;
+    const [y,m,d]=change.split("-").map(Number),target=Date.UTC(y,m-1,d+fallback.n,12);
+    if(!Number.isFinite(target))return fallback;
+    // Find an instant on the requested local end date, including DST.
+    const expected=new Date(target).toISOString().slice(0,10);
+    let at=target;
+    for(let i=0;i<3;i++){const actual=this._optDate(at);if(actual===expected)break;at+=Date.parse(expected)-Date.parse(actual);}
+    const b=this._consumptionBounds(range,at);
+    return this._optDate(b.start)===change&&b.end<=now?b:fallback;
+  }
+  _optRequest(){
+    const keys=["outside","flow","room","power","burner","connection","dhwPump","roomClimate","starts","runtime"];
+    const ids=Object.fromEntries(keys.map(k=>[k,this._resolvedId(k)]));
+    const units=Object.fromEntries(["outside","flow","room","power","runtime"].map(k=>[k,this._unit(k)]));
+    return {ids,units,roomUnit:this._hass?.config?.unit_system?.temperature||"°C"};
+  }
+  _optNumeric(key,value,units,attrs){
+    const n=this._historyNumeric(value),limits={outside:[-80,70],flow:[0,120],room:[-20,60],target:[0,60],power:[0,100]};
+    const expected=key==="power"?"%":"°C",lim=limits[key];
+    return n!==null&&lim&&units===expected&&(!attrs?.unit_of_measurement||attrs.unit_of_measurement===expected)&&n>=lim[0]&&n<=lim[1]?n:null;
+  }
+  _optRawSummary(segments,start,end){
+    const duration=end-start,clip=s=>Math.max(0,Math.min(end,s.end)-Math.max(start,s.at));
+    const mean=(key)=>{let ms=0,total=0;for(const s of segments[key]||[]){const dt=clip(s);if(s.value!==null&&dt){ms+=dt;total+=dt*s.value;}}return {value:ms?total/ms:null,coverage:ms/duration};};
+    const b=this._consumptionBounds("24h",end);
+    const burner=(segments.burner||[]).filter(s=>clip(s)>0).map(s=>({...s,at:Math.max(s.at,start),end:Math.min(s.end,end)}));
+    const cycle=this._cycleRawSummary(burner,b),coverage=cycle.knownMs/duration;
+    const metrics={outside:mean("outside"),flow:mean("flow"),room:mean("room"),starts:{value:cycle.knownMs?cycle.starts.length:null,coverage},runtime:{value:cycle.knownMs?cycle.onMs/3600000:null,coverage},ratio:{value:cycle.runs.length?cycle.runs.reduce((a,r)=>a+r.minutes,0)/cycle.runs.length:null,coverage,complete:cycle.runs.length},power:{value:null,coverage:0}};
+    const keys=["burner","dhwPump","outside","flow","room","target","power"],times=[...new Set([start,end,...keys.flatMap(k=>(segments[k]||[]).flatMap(s=>[s.at,s.end]).filter(t=>t>start&&t<end))])].sort((a,b)=>a-b);
+    const index=Object.fromEntries(keys.map(k=>[k,0])),groups=new Map();
+    let heatingMs=0,pairedMs=0,stableMs=0,overMs=0,underMs=0,overFlow=0,powerMs=0,powerSum=0;
+    for(let i=0;i<times.length-1;i++){
+      const at=times[i],dt=times[i+1]-at,state={},spans={};
+      for(const k of keys){const a=segments[k]||[];while(index[k]<a.length&&a[index[k]].end<=at)index[k]++;const s=a[index[k]];spans[k]=s&&s.at<=at&&s.end>at?s:null;state[k]=spans[k]?.value??null;}
+      if(state.burner===1&&state.power!==null){powerMs+=dt;powerSum+=dt*state.power;}
+      if(state.burner!==1||state.dhwPump!==0)continue;
+      heatingMs+=dt;
+      if(state.outside===null||state.flow===null)continue;
+      pairedMs+=dt;const group=Math.floor(state.outside/2)*2,p=groups.get(group)||{ms:0,x:0,y:0};
+      p.ms+=dt;p.x+=state.outside*dt;p.y+=state.flow*dt;groups.set(group,p);
+      if(state.room===null||state.target===null||!spans.target)continue;
+      const stable=Math.max(0,times[i+1]-Math.max(at,spans.target.at+3600000));
+      if(!stable)continue;stableMs+=stable;
+      const excess=state.room-state.target;
+      if(excess>=1){overMs+=stable;overFlow+=state.flow*stable;}
+      if(excess<=-1)underMs+=stable;
+    }
+    metrics.power={value:powerMs?powerSum/powerMs:null,coverage:cycle.onMs?powerMs/cycle.onMs*coverage:0};
+    const points=[...groups.values()].filter(p=>p.ms>=60000).map(p=>({x:p.x/p.ms,y:p.y/p.ms,minutes:p.ms/60000})).sort((a,b)=>a.x-b.x);
+    return {metrics,points,cycle,heatingMs,pairedMs,stableMs,overMs,underMs,overFlow:overMs?overFlow/overMs:null};
+  }
+  _optLongSummary(result,job){
+    const {bounds,ids,units}=job,total=bounds.n;
+    const dates=bounds.slots.slice(1,-1),meanRows={};
+    for(const k of ["outside","flow","room","power"]){
+      const rows=Array.isArray(result?.[ids[k]])?result[ids[k]]:[];
+      meanRows[k]=new Map(rows.map(r=>[this._historyTimestamp(r.start),this._optNumeric(k,r.mean,units[k])]));
+    }
+    const counter=(key,scale)=>{const s=this._consumptionSeries(result?.[ids[key]],bounds);return Object.fromEntries(["previous","current"].map(p=>{
+      const v=s[p].series.map(q=>q.value===null||scale===null||(key==="starts"&&Math.abs(q.value-Math.round(q.value))>1e-6)?null:q.value*scale).filter(v=>v!==null);
+      return [p,{value:v.length?v.reduce((a,b)=>a+b,0):null,coverage:v.length/total}];
+    }));};
+    const starts=counter("starts",1),runtime=counter("runtime",this._cycleRuntimeScale(units.runtime));
+    const summary=(name,selected)=>{
+      const metrics={starts:starts[name],runtime:runtime[name]};
+      for(const k of ["outside","flow","room","power"]){const v=selected.map(t=>meanRows[k].get(t)).filter(n=>Number.isFinite(n));metrics[k]={value:v.length?v.reduce((a,b)=>a+b,0)/v.length:null,coverage:v.length/total};}
+      metrics.ratio={value:metrics.starts.coverage===1&&metrics.runtime.coverage===1&&metrics.starts.value>0?60*metrics.runtime.value/metrics.starts.value:null,coverage:Math.min(metrics.starts.coverage,metrics.runtime.coverage)};
+      const points=selected.map(at=>({at,x:meanRows.outside.get(at),y:meanRows.flow.get(at)})).filter(p=>Number.isFinite(p.x)&&Number.isFinite(p.y));
+      return {metrics,points};
+    };
+    return {previous:summary("previous",dates.slice(0,total)),current:summary("current",dates.slice(total))};
+  }
+  async _optLoad(job){
+    const {bounds,ids,units,roomUnit}=job;
+    try{
+      if(bounds.raw){
+        const full={start:bounds.slots[0],end:bounds.end};
+        const keys=["outside","flow","room","power","burner","connection","dhwPump","roomClimate"];
+        const rows={},errors=[];
+        await Promise.all(keys.map(async k=>{
+          if(!ids[k])return;
+          try{
+            const path="history/period/"+encodeURIComponent(new Date(full.start).toISOString())+"?filter_entity_id="+encodeURIComponent(ids[k])+"&end_time="+encodeURIComponent(new Date(full.end).toISOString())+"&significant_changes_only=0";
+            const result=await this._hass.callApi("GET",path);
+            rows[k]=Array.isArray(result?.[0])?result[0]:[];
+          }catch{errors.push(k);}
+        }));
+        if(this._optJob!==job)return;
+        const bin=v=>v==="on"?1:v==="off"?0:null,conn=this._cyclePoints(rows.connection,full,bin);
+        const hasConn=conn.some(p=>p.value!==null),mask=hasConn?conn:null,segments={};
+        for(const k of ["burner","dhwPump"])segments[k]=this._cycleSegments(this._cyclePoints(rows[k],full,bin),full,mask);
+        for(const k of ["outside","flow","room","power"])segments[k]=this._cycleSegments(this._cyclePoints(rows[k],full,(value,attrs)=>this._optNumeric(k,value,units[k],attrs)),full,mask);
+        const climatePoints=attribute=>(rows.roomClimate||[]).map(r=>({at:this._historyTimestamp(r.last_updated||r.last_changed),value:["unknown","unavailable"].includes(r.state)?null:this._optNumeric(attribute==="temperature"?"target":"room",r.attributes?.[attribute],roomUnit)})).filter(p=>Number.isFinite(p.at)&&p.at<=full.end).sort((a,b)=>a.at-b.at);
+        segments.target=this._cycleSegments(climatePoints("temperature"),full,mask);
+        if(!ids.room)segments.room=this._cycleSegments(climatePoints("current_temperature"),full,mask);
+        job.result={previous:this._optRawSummary(segments,full.start,bounds.start),current:this._optRawSummary(segments,bounds.start,bounds.end)};
+        job.connectionMissing=!hasConn;job.errors=errors;
+      }else{
+        const selected=[...new Set(["outside","flow","room","power","starts","runtime"].map(k=>ids[k]).filter(Boolean))];
+        const rows=selected.length?await this._hass.callWS({type:"recorder/statistics_during_period",start_time:new Date(bounds.slots[0]).toISOString(),end_time:new Date(bounds.end).toISOString(),statistic_ids:selected,period:"day",types:["sum","mean","min","max"]}):{};
+        if(this._optJob!==job)return;
+        job.result=this._optLongSummary(rows,job);
+      }
+    }catch{if(this._optJob!==job)return;job.error="Recorder-Daten konnten nicht geladen werden.";}
+    if(this._optJob!==job)return;job.loading=false;job.savedAt=Date.now();
+    if(this.isConnected!==false&&this._activePage==="optimization")this._render();
+  }
+  _optScatter(result,raw){
+    const p=result.previous.points,c=result.current.points,all=[...p,...c];
+    if(!all.length)return '<p class="cons-empty">Keine zusammengehörigen Außen- und Vorlaufwerte für diese Auswertung.</p>';
+    const W=640,H=286,L=52,R=18,T=24,B=42,loX=Math.min(...all.map(v=>v.x)),hiX=Math.max(...all.map(v=>v.x)),loY=Math.min(...all.map(v=>v.y)),hiY=Math.max(...all.map(v=>v.y));
+    const xmin=Math.floor((loX-1)/5)*5,xmax=Math.max(xmin+10,Math.ceil((hiX+1)/5)*5),ymin=Math.max(0,Math.floor((loY-3)/10)*10),ymax=Math.max(ymin+10,Math.ceil((hiY+3)/10)*10);
+    const x=v=>L+(v-xmin)/(xmax-xmin)*(W-L-R),y=v=>T+(ymax-v)/(ymax-ymin)*(H-T-B);
+    let grid="";
+    for(let i=0;i<=4;i++){const u=xmin+(xmax-xmin)*i/4,v=ymin+(ymax-ymin)*i/4;grid+='<line x1="'+x(u)+'" x2="'+x(u)+'" y1="'+T+'" y2="'+(H-B)+'"/><text x="'+x(u)+'" y="'+(H-B+17)+'" text-anchor="middle">'+this._thermoFormat(u)+'</text><line x1="'+L+'" x2="'+(W-R)+'" y1="'+y(v)+'" y2="'+y(v)+'"/><text x="'+(L-8)+'" y="'+(y(v)+4)+'" text-anchor="end">'+this._thermoFormat(v)+'</text>';}
+    const points=(a,cls)=>a.map(v=>'<circle class="'+cls+'" cx="'+x(v.x)+'" cy="'+y(v.y)+'" r="5"><title>'+this._escape((raw?this._thermoFormat(v.minutes)+" min · ":this._historyFormatDate(v.at,"7d")+" · ")+this._thermoFormat(v.x)+" °C außen / "+this._thermoFormat(v.y)+" °C Vorlauf")+'</title></circle>').join("");
+    return '<svg class="opt-scatter" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Gemessener Vorlauf in Abhängigkeit von der Außentemperatur"><text x="'+L+'" y="14">Vorlauf (°C)</text><g>'+grid+'</g>'+points(p,"opt-before")+points(c,"opt-after")+'<text x="'+(L+(W-L-R)/2)+'" y="'+(H-6)+'" text-anchor="middle">Außentemperatur (°C)</text></svg><div class="opt-legend"><span><i class="opt-before"></i>Vorher</span><span><i class="opt-after"></i>Nachher / aktuell</span></div>';
+  }
+  _optAdvice(result,raw,job){
+    const a=result.current,b=result.previous,m=a.metrics,prev=b.metrics,fmt=v=>this._thermoFormat(v),hints=[];
+    const hint=(kind,title,desc)=>hints.push('<div class="opt-hint '+kind+'"><strong>'+title+'</strong><p>'+desc+'</p></div>');
+    if(raw&&a.cycle.runs.length){
+      const short=a.cycle.runs.filter(r=>r.minutes<5).length;
+      hint(short?"attention":"neutral","Taktverhalten",short+" von "+a.cycle.runs.length+" vollständig beobachteten Brennerläufen waren kürzer als 5 Minuten. "+(short?"Wiederkehrende kurze Läufe im Zeitstrahl prüfen (Heizbedarf, Warmwasserbereitung und Betriebsart berücksichtigen).":"Keine Läufe unter dieser frei gewählten Beobachtungsgrenze.")+" Die Grenze ist keine Herstellervorgabe.");
+    }else if(!raw&&m.ratio.value!==null){
+      hint("neutral","Taktverhalten","Rechnerisch "+fmt(m.ratio.value)+" Minuten Laufzeit pro Start aus den Zählern. Einzelne Kurzläufe sind in Tagesstatistiken nicht erkennbar; dafür 24 Stunden auswählen.");
+    }else hint("neutral","Taktverhalten","Noch nicht genügend vollständige Brennerläufe oder Zählerintervalle erkannt.");
+    if(raw&&!job.connectionMissing&&a.stableMs>=3600000){
+      const over=a.overMs/60000,under=a.underMs/60000;
+      if(over>=60&&over>=under){
+        hint("attention","Vorlauf und Heizkurve prüfen","Während "+fmt(over)+" Minuten mit Brenner an, Speicherladepumpe aus und stabilem Raum-Soll lag die Raumtemperatur mindestens 1 K über Soll. Der mittlere Vorlauf dabei betrug "+fmt(a.overFlow)+" °C. Prüfe, ob die Heizkurve zum Gebäude passt; auch Fremdwärme und Zeitprogramm können die Abweichung erklären.");
+      }else if(under>=60){
+        hint("attention","Raumkomfort prüfen","Während "+fmt(under)+" Minuten lag die Raumtemperatur mindestens 1 K unter stabilem Soll. Prüfe Heizbedarf, Zeitprogramm und Wärmeverteilung vor einer Änderung der Heizkurve.");
+      }else hint("neutral","Heizkurve","In den erfassten stabilen Heizphasen wurden weder mindestens 60 Minuten Über- noch Untertemperatur nach der gewählten 1-K-Beobachtungsgrenze erkannt.");
+    }else hint("neutral","Heizkurve",raw?"Für eine belastbarere Komfortauswertung fehlen mindestens 60 Minuten mit verbundenem Optolink, Brenner an, Speicherladepumpe aus, stabilen Sollwerten und zugeordneten Messwerten.":"Tagesmittel enthalten auch Warmwasserbereitung und Stillstand; daraus lässt sich keine zu hohe Heizkurve sicher ableiten. Für Heizphasen und Soll-Ist-Abgleich 24 Stunden auswählen.");
+    if(m.power.value!==null)hint("neutral","Brennermodulation","Ø "+fmt(m.power.value)+" % "+(raw?"während erfasster Brennerlaufzeit.":"aus verfügbaren Tagesmitteln einschließlich möglicher Stillstandszeiten.")+" Ein hoher oder niedriger Mittelwert allein belegt keine ineffiziente Einstellung.");
+    else hint("neutral","Brennermodulation","Keine geeigneten Modulationsdaten vorhanden.");
+    const both=m.outside.coverage>=.8&&prev.outside.coverage>=.8;
+    if(both&&Math.abs(m.outside.value-prev.outside.value)>2)hint("attention","Vergleich einordnen","Die mittlere Außentemperatur unterscheidet sich um "+fmt(Math.abs(m.outside.value-prev.outside.value))+" K. Änderungen können wetterbedingt sein; der Vergleich ist nicht wetterbereinigt.");
+    else if(both)hint("neutral","Vergleich einordnen","Die mittleren Außentemperaturen liegen innerhalb von 2 K. Trotzdem können Wetterverlauf, Nutzung, Warmwasser und Raum-Sollwerte den Vergleich beeinflussen.");
+    else hint("neutral","Vergleich einordnen","Für einen Wettervergleich fehlen ausreichende Außentemperaturdaten.");
+    return hints.join("");
+  }
+  _optMarkup(){
+    const range=this._optRange||"24h",change=range==="24h"?"":this._optChange||"",bounds=this._optBounds(range,change),request=this._optRequest();
+    const key=JSON.stringify([range,change,bounds.raw?Math.floor(bounds.end/300000):bounds.end,request]),maxDate=range==="24h"?"":this._optDate(this._consumptionBounds(range).start);
+    let job=this._optJob;
+    if(!job||job.key!==key||!job.loading&&Date.now()-job.savedAt>300000){this._optJob=job={key,bounds,...request,loading:true};Promise.resolve().then(()=>{if(this._optJob===job&&this.isConnected!==false)this._optLoad(job);});}
+    const b=job.bounds,esc=v=>this._escape(String(v??"")),fmt=v=>this._thermoFormat(v);
+    const period=(start,end)=>esc(this._historyFormatDate(start,"7d",true)+" – "+this._historyFormatDate(end,"7d",true));
+    const head='<section class="panel opt-panel"><div class="cons-head"><h2>Heizungsoptimierung</h2><button data-opt-refresh title="Aktualisieren" aria-label="Auswertung aktualisieren">'+this._icon("refresh")+'</button></div><div class="cons-tabs">'+[["24h","24 Stunden"],["7d","7 Tage"],["30d","30 Tage"]].map(([v,label])=>'<button data-opt-range="'+v+'" class="'+(range===v?"active":"")+'" aria-pressed="'+(range===v)+'">'+label+'</button>').join("")+'</div>'+(range!=="24h"?'<div class="opt-date"><label>Änderungsdatum (optional)<input type="date" data-opt-date max="'+maxDate+'" value="'+esc(change)+'"></label><button data-opt-reset '+(!change?"disabled":"")+'>Zurücksetzen</button><small>Vergleicht gleich lange, abgeschlossene Zeiträume vor und ab dem Datum. Nur Termine mit vollständigem Nachher-Zeitraum sind wählbar.</small></div>':"")+'<div class="opt-periods"><div><span>Vorher</span><strong>'+period(b.slots[b.raw?0:1],b.start)+'</strong></div><div><span>Nachher / aktuell</span><strong>'+period(b.start,b.end)+'</strong></div></div>';
+    if(job.loading||job.error)return head+'<div class="cons-empty" role="status">'+(job.loading?(b.raw?"Lade Sensorhistorie …":"Lade Langzeitstatistiken …"):esc(job.error))+'</div></section>';
+    const result=job.result,a=result.current.metrics,p=result.previous.metrics,rows=[["starts","Brennerstarts",""],["runtime","Brennerlaufzeit","h"],["ratio",b.raw?"Ø vollständiger Lauf":"Laufzeit pro Start (Quotient)","min"],["power",b.raw?"Ø Modulation beim Brennerlauf":"Ø Modulation (Tagesmittel)","%"],["outside","Ø Außentemperatur","°C"],["flow","Ø Vorlauf","°C"],["room","Ø Raumtemperatur","°C"]];
+    const cell=(r,u)=>'<strong>'+fmt(r.value)+(r.value===null?"":" "+u)+'</strong><small>'+(r.complete!==undefined?r.complete+" volle Läufe":Math.round(r.coverage*100)+" % "+(b.raw?"Abdeckung":"Tage"))+'</small>';
+    const compare=rows.map(([k,label,unit])=>{
+      const x=p[k],y=a[k],valid=x.value!==null&&y.value!==null&&x.coverage>=.999999&&y.coverage>=.999999&&k!=="ratio";
+      const delta=valid?y.value-x.value:null,deltaUnit=unit==="°C"?"K":unit==="%"?"%-Pkt.":unit;
+      return '<div class="opt-row"><span>'+label+'</span><div>'+cell(x,unit)+'</div><div>'+cell(y,unit)+'</div><strong class="opt-delta">'+(delta===null?"—":(delta>0?"+":"")+fmt(delta)+(deltaUnit?" "+deltaUnit:""))+'</strong></div>';
+    }).join("");
+    const stats='<h3>Betriebswerte im Vergleich</h3><div class="opt-table"><div class="opt-row opt-table-head"><span>Messwert</span><span>Vorher</span><span>Nachher</span><span>Δ</span></div>'+compare+'</div><p class="cons-note">Δ nur bei vollständiger Abdeckung; Teilwerte sind keine vollständigen Summen. '+(b.raw?"24 Stunden: Zeitmittel der aufgezeichneten Zustände; Durchschnitt vollständiger Läufe separat.":"7/30 Tage: Mittelwerte der erfassten Tagesmittel und rücksetzungsbereinigte Zählerdifferenzen. Fehlende Stunden innerhalb eines aggregierten Tages sind nicht separat erkennbar.")+'</p>';
+    const slope=this._curveSetting("slope").actual,level=this._curveSetting("level").actual,room=this._curveRoomSetpoint();
+    const scatter='<h3>Vorlauf bei unterschiedlicher Außentemperatur</h3><div class="opt-current"><span>Neigung jetzt <b>'+fmt(slope)+'</b></span><span>Niveau jetzt <b>'+fmt(level)+' K</b></span><span>Raum-Soll jetzt <b>'+fmt(room)+' °C</b></span></div>'+this._optScatter(result,b.raw)+'<p class="cons-note">'+(b.raw?"Messwerte bei Brenner an und Speicherladepumpe aus, nach Außentemperatur in 2-K-Gruppen zeitgewichtet zusammengefasst.":"Gleichzeitige Tagesmittel (alle Betriebsarten). Keine getrennte Heizkennlinie.")+' Aktuelle Einstellungen sind keine historischen Sollwerte; der gemessene Vorlauf ist nicht die Regler-Sollkennlinie.</p>';
+    const notes=b.raw?(job.connectionMissing?"Verbindungsverlauf fehlt; Brennerzustände sind nicht zusätzlich bestätigt. ":"")+(job.errors?.length?"Einige Sensorhistorien konnten nicht geladen werden. ":""):"";
+    return head+stats+scatter+'<h3>Hinweise für deine Anlage</h3><div class="opt-hints">'+this._optAdvice(result,b.raw,job)+'</div><p class="cons-note">'+notes+'Rein lesende Beobachtungen, keine automatische Änderung, keine Fehlerdiagnose und keine garantierte Energieeinsparung. Vor einer Einstellung auch Komfort und Anlagenbedingungen berücksichtigen.</p></section>';
+  }
+  _bindOptimization(){
+    const root=this.shadowRoot,refresh=()=>{const old=this._forceRender;this._forceRender=true;try{this._render();}finally{this._forceRender=old;}};
+    root.querySelector("[data-opt-refresh]")?.addEventListener("click",()=>{this._optJob=null;refresh();});
+    root.querySelectorAll("[data-opt-range]").forEach(b=>b.addEventListener("click",()=>{this._optRange=b.dataset.optRange;this._optChange="";refresh();}));
+    root.querySelector("[data-opt-date]")?.addEventListener("change",e=>{this._optChange=e.target.validity?.valid===false?"":e.target.value;refresh();});
+    root.querySelector("[data-opt-date]")?.addEventListener("blur",()=>{if(this._scrollRenderQueued)setTimeout(()=>this._render(),0);});
+    root.querySelector("[data-opt-reset]")?.addEventListener("click",()=>{this._optChange="";refresh();});
+  }
+
   _styles() { return `
+    .opt-panel{container-type:inline-size;min-width:0}.opt-panel h3{margin:22px 0 10px;font-size:16px}
+    .opt-date{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:end;margin:0 0 13px}.opt-date label{display:grid;gap:5px;font-size:12px;color:var(--muted);max-width:350px}.opt-date input{width:100%;min-width:0;font:inherit;color:var(--ink);background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:10px;min-height:42px}.opt-date small{grid-column:1/-1;color:var(--muted);line-height:1.4}.opt-date button{min-height:42px}
+    .opt-periods{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.opt-periods>div{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:12px;display:grid;gap:5px}.opt-periods span{font-size:12px;color:var(--muted)}.opt-periods strong{font-size:13px;font-weight:650;overflow-wrap:anywhere}
+    .opt-table{border:1px solid var(--line);border-radius:12px;overflow:hidden}.opt-row{display:grid;grid-template-columns:minmax(95px,1.35fr) repeat(2,minmax(0,1fr)) minmax(0,.65fr);align-items:center;gap:8px;padding:13px 10px;border-bottom:1px solid var(--line);font-size:13px}.opt-row:last-child{border:0}.opt-row>div{min-width:0;display:grid;gap:4px}.opt-row strong{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.opt-row small{color:var(--muted);font-size:10px}.opt-table-head{background:var(--soft);color:var(--muted);font-weight:650;font-size:12px}.opt-delta{font-weight:600;color:var(--muted)}
+    .opt-current{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:12px;color:var(--muted);margin:8px 0 12px}.opt-current b{color:var(--ink)}
+    .opt-scatter{width:100%;display:block;background:var(--soft);border-radius:12px}.opt-scatter text{font-size:12px;fill:var(--muted)}.opt-scatter line{stroke:var(--line)}.opt-before{fill:#6494d4;background:#6494d4;opacity:.85}.opt-after{fill:var(--brand);background:var(--brand)}.opt-scatter circle{stroke:var(--surface);stroke-width:1.4}.opt-legend{display:flex;gap:15px;flex-wrap:wrap;margin:8px 0;font-size:12px;color:var(--muted)}.opt-legend span{display:flex;align-items:center;gap:6px}.opt-legend i{width:9px;height:9px}
+    .opt-hints{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.opt-hint{border:1px solid var(--line);border-left:3px solid var(--brand);border-radius:10px;background:var(--soft);padding:14px;min-width:0}.opt-hint.attention{border-left-color:#e29945}.opt-hint strong{font-size:14px}.opt-hint p{font-size:13px;line-height:1.5;color:var(--muted);margin:6px 0 0}
+    @container(max-width:620px){.opt-hints{grid-template-columns:1fr}.opt-periods strong{font-size:11px}.opt-row{grid-template-columns:minmax(78px,1.2fr) repeat(2,minmax(0,1fr)) minmax(0,.7fr);padding:10px 6px;gap:4px;font-size:11px}.opt-row small{font-size:9px}.opt-scatter text{font-size:15px}}
     .cycle-panel{container-type:inline-size;min-width:0;margin:0 0 16px}.cycle-panel h3{margin:20px 0 8px;font-size:15px}
     .cycle-live{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 18px;border:1px solid var(--line);border-radius:12px;background:var(--soft);color:var(--muted)}
     .cycle-live.active{background:linear-gradient(120deg,#81441b,#b95d29);color:#fff3dc;border-color:#e87945}.cycle-live span{display:flex;gap:8px;align-items:center;font-weight:650}.cycle-live strong{font-size:23px;white-space:nowrap}.cycle-live small{font-size:13px}
@@ -2341,7 +2533,7 @@ class VitodensCockpitPanel extends HTMLElement {
     if(this._activeHistory?.thermoKey){this._scrollRenderQueued=true;this._refreshThermoDetail(this._forceRender);return;}
     if(this._weekDrag||this._thermoDrag||(!this._forceRender&&(this._scrollBusy()||this._activeHistory))){this._scrollRenderQueued=true;return;}
     const page = this._activePage || "overview";
-    const tabs = {overview:["Übersicht","view-dashboard-outline"],schema:["Anlage","home-outline"],heating:["Heizung","radiator"],curve:["Heizkurve","chart-line"],hotwater:["Warmwasser","water-outline"],consumption:["Verbrauch","chart-bar"],cycling:["Taktanalyse","chart-timeline-variant"],diagnostics:["Diagnose","pulse"],schedules:["Zeitpläne","calendar-clock"]};
+    const tabs = {overview:["Übersicht","view-dashboard-outline"],schema:["Anlage","home-outline"],heating:["Heizung","radiator"],curve:["Heizkurve","chart-line"],hotwater:["Warmwasser","water-outline"],consumption:["Verbrauch","chart-bar"],cycling:["Taktanalyse","chart-timeline-variant"],optimization:["Heizungsoptimierung","chart-areaspline"],diagnostics:["Diagnose","pulse"],schedules:["Zeitpläne","calendar-clock"]};
     const m = (title,key,icon,color,unit,digits) => this._metric(title,key,icon,color,unit,digits);
     const metrics = (...items) => '<div class="metrics">'+items.join("")+'</div>';
     const outside = () => m("Außentemperatur","outside","weather-partly-cloudy","#478ed9","°C");
@@ -2370,14 +2562,15 @@ class VitodensCockpitPanel extends HTMLElement {
     if(page==="curve") body = this._curvePage();
     if(page==="consumption") body = this._consumptionMarkup();
     if(page==="cycling") body = this._cycleMarkup();
+    if(page==="optimization") body = this._optMarkup();
     const previous = this.shadowRoot.activeElement;
-    if (previous && previous.matches && previous.matches("[data-schedule-input], [data-curve-input], [data-thermo-mode], [data-cons-pref], [data-cons-entity], [data-cons-price], [data-cycle-threshold]") && !this._forceRender) {if(page==="consumption"||page==="cycling")this._scrollRenderQueued=true;return;}
+    if (previous && previous.matches && previous.matches("[data-schedule-input], [data-curve-input], [data-thermo-mode], [data-cons-pref], [data-cons-entity], [data-cons-price], [data-cycle-threshold], [data-opt-date]") && !this._forceRender) {if(page==="consumption"||page==="cycling")this._scrollRenderQueued=true;return;}
     this._scrollRenderQueued=false;
     const samePage=this._renderedPage===page,scrollTop=samePage?(this.scrollTop||0):0;
     const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
-    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>'+(page==="consumption"?(this._consumptionRange==="24h"?"Sensorhistorie":"Langzeitstatistik"):page==="cycling"?((this._cycleRange||"24h")==="24h"?"Sensorhistorie":"Langzeitstatistik"):"Live-Daten")+' · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.15.1</footer></div>';
+    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>'+(page==="consumption"?(this._consumptionRange==="24h"?"Sensorhistorie":"Langzeitstatistik"):page==="cycling"?((this._cycleRange||"24h")==="24h"?"Sensorhistorie":"Langzeitstatistik"):page==="optimization"?((this._optRange||"24h")==="24h"?"Sensorhistorie":"Langzeitstatistik"):"Live-Daten")+' · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.16.0</footer></div>';
     const main=this.shadowRoot.querySelector("main.page");
     const previousMarkers=samePage?this._thermoCapture(main):null;
     if(main){main.className=pageClass;if(samePage&&page==="overview")this._updateOverviewMarkup(main,markup);else main.innerHTML=markup;}
@@ -2402,6 +2595,7 @@ class VitodensCockpitPanel extends HTMLElement {
     });
     if(page==="consumption")this._bindConsumption();
     if(page==="cycling")this._bindCycling();
+    if(page==="optimization")this._bindOptimization();
     this.shadowRoot.querySelector("[data-heater-picture]")?.addEventListener("change",e=>this._setHeaterPicture(e.target.value));
     this.shadowRoot.querySelector("[data-heater-picture]")?.addEventListener("blur",()=>{if(this._scrollRenderQueued)this._render();});
     this.shadowRoot.querySelectorAll("[data-heating-mode]").forEach(button=>button.addEventListener("click",()=>this._setHeatingMode(button.dataset.heatingMode)));

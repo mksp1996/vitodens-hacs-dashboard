@@ -1,12 +1,12 @@
 # Vitodens Cockpit – Home Assistant Integration
 
-**Version 2.15.1** · HACS Integration · eigener Sidebar-Eintrag
+**Version 2.16.0** · HACS Integration · eigener Sidebar-Eintrag
 
 Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Zusätzlich enthält die Integration eine eigenständige Lovelace-Karte für Thermostate.
 
 ## Installation / Update
 
-1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.15.1**.
+1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.16.0**.
 2. Home Assistant vollständig neu starten.
 3. Falls das Panel weiterhin leer bleibt: Browser hart neu laden (Strg+F5) bzw. App vollständig schließen und erneut öffnen.
 4. Einstellungen → Geräte & Dienste → Vitodens Cockpit prüfen, ob die Integration geladen ist.
@@ -30,7 +30,7 @@ display: both
 
 Bei abweichenden Entitäten können beispielsweise `room_entity: climate.raumthermostat`, `water_entity: climate.warmwasserthermostat`, `room_sensor: sensor.ist_raumtemperatur`, `water_sensor: sensor.warmwasserspeicher_temperatur`, `heating_mode_sensor`, `temperature_mode_sensor` und `water_status_sensor` in YAML angegeben werden. Bei expliziten Climate-Entitäten werden die zugehörigen optionalen Sensoren nur verwendet, wenn sie ebenfalls angegeben sind; sonst wird die Climate-Entität selbst verwendet.
 
-Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.15.1` hinzugefügt werden.
+Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.16.0` hinzugefügt werden.
 
 ## Tageszeitprogramme unter Thermostaten (neu in 2.15.1)
 
@@ -84,6 +84,15 @@ price_entity: sensor.gaspreis
 ```
 
 Der visuelle Editor unterstützt Titel, Zählerauswahl und optional einen eigenen Preissensor. Ohne explizite Entitäten gelten Zähler- und Preisquelle aus dem Cockpit. Die Verbrauchsseite bietet eine Auswahl kompatibler Preisentitäten und die manuelle Preiseingabe als Alternative. Ein eigener Zähler je Karte ermöglicht separate Verbräuche; ein einzelner Gesamtzähler kann Heizung und Warmwasser nicht trennen.
+
+## Heizungsoptimierung (neu in 2.16.0)
+
+Der neue Tab **Heizungsoptimierung** vergleicht zwei gleich lange Zeiträume und zeigt Hinweise aus vorhandenen Messwerten. Es erfolgen keine Schreibzugriffe oder automatischen Heizungsänderungen.
+
+- **24 Stunden:** ausschließlich normale Recorder-Sensorhistorie, inklusive der vorhergehenden 24 Stunden. Brennerstarts, Laufzeit, vollständig beobachtete Läufe, Modulation während Brennerbetrieb sowie Raum-, Vorlauf- und Außentemperatur. Zusammengehörige Außen-/Vorlaufwerte bei Brenner an und Speicherladepumpe aus werden zeitgewichtet in 2-K-Gruppen dargestellt. Optolink-Verbindungsdaten maskieren bekannte Ausfälle.
+- **7 und 30 Tage:** ausschließlich Langzeitstatistik abgeschlossener lokaler Kalendertage, inklusive vorherigem gleich langen Zeitraum. Optionales Änderungsdatum vergleicht Tage davor und ab dem Datum (nur bei abgeschlossenem Nachher-Zeitraum). Zählerdifferenzen für Starts und Laufzeit, Mittel der vorhandenen Tagesmittel für Temperaturen/Modulation. Die Tagesmittel enthalten auch Warmwasserbereitung und Stillstand; einzelne Brennerläufe oder historische Raum-Sollwerte sind daraus nicht erkennbar.
+- Fehlende Sensordaten bleiben unbekannt. Abdeckung pro Messwert; Differenzen nur bei vollständiger Abdeckung. Wetterhinweis bei mehr als 2 K Unterschied der mittleren Außentemperatur, kein wetterbereinigter Verbrauch.
+- Die Hinweise verwenden frei gewählte Beobachtungsgrenzen: Brennerläufe unter 5 Minuten, mindestens 60 Minuten mit mindestens 1 K Soll-Ist-Abweichung in erfassten Heizphasen nach mindestens 60 Minuten stabilem Raum-Soll. Dies sind keine Herstellervorgaben und keine Fehlerdiagnose. Die aktuelle Heizkurveneinstellung ist kein historischer Sollwert. Ohne aufgezeichneten Verbindungsstatus oder ausreichend geeignete Messwerte erfolgt keine Komfortbewertung.
 
 ## Brenner- und Taktanalyse (neu in 2.15.0)
 
