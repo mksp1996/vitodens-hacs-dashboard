@@ -1,6 +1,6 @@
 # Vitodens Cockpit
 
-Version 2.16.1 – Home-Assistant-Integration mit eigener Cockpit-Seite.
+Version 2.17.0 – Home-Assistant-Integration mit eigener Cockpit-Seite.
 
 - FRITZ!Box-inspiriertes helles Kacheldesign
 - Live-Daten aus ESPHome/Home Assistant
@@ -23,3 +23,5 @@ Version 2.16.1 – Home-Assistant-Integration mit eigener Cockpit-Seite.
 - Tageszeitprogramme direkt unter Hauptthermostat und Warmwasser mit aktueller Zeitmarke und aktiven Zeitfenstern
 - Heizungsoptimierung mit Vorher-/Nachher-Vergleich, Heizphasen-Messwerten, Modulation und rein lesenden Hinweisen
 - Stabile horizontale Tab-Navigation bei Live-Daten und Tabwechseln
+
+- Störungsmonitor mit 24-h-Recorder-Zeitstrahl, Optolink-Überwachung, nativen Fehlercodes und eigener Lovelace-Karte mit visuellem Editor.

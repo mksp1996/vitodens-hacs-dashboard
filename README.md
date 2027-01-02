@@ -1,12 +1,12 @@
 # Vitodens Cockpit – Home Assistant Integration
 
-**Version 2.16.1** · HACS Integration · eigener Sidebar-Eintrag
+**Version 2.17.0** · HACS Integration · eigener Sidebar-Eintrag
 
 Das Vitodens Cockpit ist eine Home-Assistant-Integration mit eigener Cockpit-Seite in der Seitenleiste. Zusätzlich enthält die Integration eine eigenständige Lovelace-Karte für Thermostate.
 
 ## Installation / Update
 
-1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.16.1**.
+1. HACS → Integrationen → Vitodens Cockpit → Update auf **2.17.0**.
 2. Home Assistant vollständig neu starten.
 3. Falls das Panel weiterhin leer bleibt: Browser hart neu laden (Strg+F5) bzw. App vollständig schließen und erneut öffnen.
 4. Einstellungen → Geräte & Dienste → Vitodens Cockpit prüfen, ob die Integration geladen ist.
@@ -30,7 +30,7 @@ display: both
 
 Bei abweichenden Entitäten können beispielsweise `room_entity: climate.raumthermostat`, `water_entity: climate.warmwasserthermostat`, `room_sensor: sensor.ist_raumtemperatur`, `water_sensor: sensor.warmwasserspeicher_temperatur`, `heating_mode_sensor`, `temperature_mode_sensor` und `water_status_sensor` in YAML angegeben werden. Bei expliziten Climate-Entitäten werden die zugehörigen optionalen Sensoren nur verwendet, wenn sie ebenfalls angegeben sind; sonst wird die Climate-Entität selbst verwendet.
 
-Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.16.1` hinzugefügt werden.
+Falls die Karte nach dem Neustart und Neuladen nicht verfügbar ist, kann als Dashboard-Ressource vom Typ JavaScript-Modul `/vitodens-cockpit-static/vitodens-panel.js?v=2.17.0` hinzugefügt werden.
 
 ## Tageszeitprogramme unter Thermostaten (neu in 2.15.1)
 
@@ -84,6 +84,18 @@ price_entity: sensor.gaspreis
 ```
 
 Der visuelle Editor unterstützt Titel, Zählerauswahl und optional einen eigenen Preissensor. Ohne explizite Entitäten gelten Zähler- und Preisquelle aus dem Cockpit. Die Verbrauchsseite bietet eine Auswahl kompatibler Preisentitäten und die manuelle Preiseingabe als Alternative. Ein eigener Zähler je Karte ermöglicht separate Verbräuche; ein einzelner Gesamtzähler kann Heizung und Warmwasser nicht trennen.
+
+## Störungsmonitor (neu in 2.17.0)
+
+Der Diagnose-Tab und die separate Karte bieten Live-Status, 24-Stunden-Recorder-Zeitstrahl für Störung, Verriegelung und Optolink, beobachtete Zustandswechsel sowie die letzten vor einem aufgezeichneten Störungsbeginn verfügbaren Messwerte. Fehlende Verbindungsbestätigung wird als unbekannt angezeigt. Der native Fehlerspeicher enthält bis zu zehn Einträge plus den letzten gespeicherten Fehler. Ein historischer Fehler ist nicht automatisch aktiv; es werden keine Fehlerzeitpunkte erfunden.
+
+Für VScotHO1 bzw. 0x20CB werden ausgewählte Codes anhand der [Viessmann-Übersicht](https://www.viessmann.de/de/wissen/wartung-und-reparatur/fehlercodes.html) als **mögliche** Bedeutungen für Vitodens 200/300 mit Vitotronic angezeigt. Die Regelungskennung allein bestätigt das Modell nicht. Andere Codes bleiben unzugeordnet. Die Diagnose ist rein lesend; keine automatische Entriegelung oder Reparaturanweisung.
+
+```yaml
+type: custom:vitodens-fault-card
+```
+
+Der visuelle Editor unterstützt Titel und optionale manuelle Zuordnung sämtlicher Status-, Fehler- und Messwertentitäten.
 
 ## Navigation (2.16.1)
 

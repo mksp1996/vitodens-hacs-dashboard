@@ -2363,7 +2363,96 @@ class VitodensCockpitPanel extends HTMLElement {
     root.querySelector("[data-opt-reset]")?.addEventListener("click",()=>{this._optChange="";refresh();});
   }
 
+  // Read-only fault monitor: native error memory and independently recorded status.
+  _faultCodeInfo(key){
+    const raw=this._state(key,""),identity=this._heaterIdentity(),attrs=this._entity(key)?.attributes||{};
+    const code=(String(raw).trim().match(/^(?:0x)?([0-9a-f]{2})(?=$|\s|[:;,()])/i)||String(raw).match(/\b(?:Fehlercode|Störungscode|Code)\s*[:=]?\s*(?:0x)?([0-9a-f]{2})\b/i))?.[1]?.toUpperCase()||"";
+    const native=[attrs.error_description,attrs.fault_description,attrs.description].find(v=>typeof v==="string"&&v.trim());
+    // Manufacturer's overview is only for Vitodens 200/300 series with Vitotronic.
+    // 20CB alone does not establish the model: label every match as conditional.
+    const applicable=identity.family==="VSCOTHO1"||identity.code==="20CB";
+    const table={"10":"Außenfühler: Kurzschluss","18":"Außenfühler: Leitungsunterbrechung","20":"Anlagenvorlauffühler: Kurzschluss","28":"Anlagenvorlauffühler: Unterbrechung","30":"Kesselfühler: Kurzschluss","38":"Kesselfühler: Unterbrechung","50":"Speicherfühler: Kurzschluss","B0":"Abgasfühler: Kurzschluss","B8":"Abgasfühler: Unterbrechung","B1":"Bedienteil-Kommunikation gestört","C5":"Kommunikation mit geregelter Pumpe gestört","F0":"Interner Reglerfehler","F1":"Abgas-Temperaturgrenze überschritten","F2":"Kessel-Temperaturüberwachung ausgelöst","F6":"Abweichende Kesselfühlerwerte","F8":"Brennstoffventil schließt verzögert"};
+    return {raw,code,note:native||((applicable&&Object.hasOwn(table,code))?table[code]:null),source:native?"Entitätsbeschreibung":applicable&&Object.hasOwn(table,code)?"Mögliche Bedeutung (Vitodens 200/300 mit Vitotronic)":"",applicable};
+  }
+
+  _faultJobFor(){
+    const keys=["fault","lockout","connection","boiler","flow","outside","power"];
+    const ids=Object.fromEntries(keys.map(k=>[k,this._resolvedId(k)]));
+    const end=Date.now(),key=JSON.stringify([ids,Math.floor(end/300000)]);
+    if(!this._faultJob||this._faultJob.key!==key){
+      const job=this._faultJob={key,ids,bounds:{start:end-86400000,end},loading:true};
+      Promise.resolve().then(()=>{if(this._faultJob===job&&this.isConnected!==false)this._faultLoad(job);});
+    }
+    return this._faultJob;
+  }
+
+  async _faultLoad(job){
+    const {bounds,ids}=job, bin=v=>v==="on"?1:v==="off"?0:null;
+    const read=async k=>{
+      if(!ids[k])return [];
+      try{
+        const path="history/period/"+encodeURIComponent(new Date(bounds.start).toISOString())+"?filter_entity_id="+encodeURIComponent(ids[k])+"&end_time="+encodeURIComponent(new Date(bounds.end).toISOString())+"&significant_changes_only=0";
+        const r=await this._hass.callApi("GET",path);
+        return Array.isArray(r?.[0])?r[0]:[];
+      }catch{(job.errors??=[]).push(k);return [];}
+    };
+    const [fault,lockout,connection]=await Promise.all(["fault","lockout","connection"].map(read));
+    if(this._faultJob!==job)return;
+    const conn=this._cyclePoints(connection,bounds,bin);
+    job.segments={connection:this._cycleSegments(conn,bounds),fault:this._cycleSegments(this._cyclePoints(fault,bounds,bin),bounds,conn),lockout:this._cycleSegments(this._cyclePoints(lockout,bounds,bin),bounds,conn)};
+    // A reconnect while an alarm is on must never be counted as a new onset.
+    job.events=[];
+    for(const k of ["fault","lockout","connection"]){
+      const segments=job.segments[k],active=k==="connection"?0:1;
+      segments.forEach((s,i)=>{if(s.value===active&&segments[i-1]?.value===1-active)job.events.push({key:k,at:s.at,end:s.end});});
+    }
+    job.events.sort((a,b)=>b.at-a.at);
+    const latest=job.events.find(e=>e.key==="fault"||e.key==="lockout");
+    if(latest){
+      const keys=["boiler","flow","outside","power"],rows=await Promise.all(keys.map(read));
+      if(this._faultJob!==job)return;
+      job.snapshot={at:latest.at,values:keys.map((k,i)=>{
+        const points=this._cyclePoints(rows[i],bounds,v=>this._historyNumeric(v));
+        const matched=points.filter(p=>p.at<=latest.at).at(-1);
+        // Only use values recorded during a continuously confirmed connection.
+        const connected=job.segments.connection.find(s=>s.value===1&&s.at<=latest.at&&s.end>latest.at);
+        return {key:k,value:matched&&connected&&matched.at>=connected.at?matched.value:null,at:matched?.at};
+      })};
+    }
+    job.loading=false;
+    if(this.isConnected!==false&&(this.kind==="fault"||this._activePage==="diagnostics"))this._render();
+  }
+
+  _faultMarkup(){
+    const job=this._faultJobFor(),esc=v=>this._escape(String(v??"")),conn=this._state("connection",""),fault=this._state("fault",""),lockout=this._state("lockout","");
+    const confirmed=conn==="on",alert=confirmed&&(fault==="on"||lockout==="on"),normal=confirmed&&fault==="off"&&lockout==="off";
+    const state=alert?(lockout==="on"?"Feuerungsautomat verriegelt":"Störung aktiv"):normal?"Keine gemeldete Störung":conn==="off"?"Optolink getrennt":"Störungsstatus nicht bestätigt";
+    const label=(k,v)=>k==="connection"?(v===1?"Verbunden":v===0?"Getrennt":"Unbekannt"):(v===1?"Aktiv":v===0?"Inaktiv":"Unbekannt");
+    const bin=v=>v==="on"?1:v==="off"?0:null;
+    const tiles=[["Heizungsstörung","fault",fault],["Verriegelung","lockout",lockout],["Optolink","connection",conn]].map(([title,k,v])=>'<div class="fault-tile"><span>'+title+'</span><strong>'+label(k,confirmed||k==="connection"?bin(v):null)+'</strong></div>').join("");
+    const head='<section class="panel fault-monitor"><div class="cons-head"><h2>'+esc(this._extraConfig?.title||"Störungsmonitor")+'</h2><button data-fault-refresh title="Verlauf aktualisieren" aria-label="Verlauf aktualisieren">'+this._icon("refresh")+'</button></div><div class="fault-banner '+(alert?"alarm":normal?"clear":"uncertain")+'"><span class="fault-indicator"></span><div><strong>'+state+'</strong><p>'+(alert?"Fehlercode und Anlagenzustand für den Fachbetrieb notieren.":normal?"Störungs- und Verriegelungssensor melden aus.":"Aktuelle Meldungen können nicht sicher beurteilt werden.")+'</p></div></div><div class="fault-tiles">'+tiles+'</div>';
+    const card=(k,title)=>{const info=this._faultCodeInfo(k);return '<div class="fault-memory-row"><div><small>'+title+'</small><strong>'+esc(info.raw||"Nicht verfügbar")+'</strong></div><div>'+(info.note?'<strong>'+esc(info.note)+'</strong><small>'+esc(info.source)+'</small>':info.code?'<small>Keine verlässliche Zuordnung für diesen Code.</small>':"")+'</div></div>';};
+    const memory='<h3>Fehlerspeicher der Regelung</h3><p class="cons-note">'+(confirmed?"Letzter gespeicherter Fehler und native Speicherplätze – keine Aussage über aktuell aktive Fehler.":"Zuletzt verfügbare Speicherwerte; Verbindung nicht bestätigt.")+' Zeitangaben nur, wenn der Sensor sie liefert.</p><div class="fault-memory">'+card("lastError","Letzter gespeicherter Fehler")+Array.from({length:10},(_,i)=>card("error"+(i+1),"Speicherplatz "+(i+1))).join("")+'</div><p class="cons-note">Regelungskennung: '+esc(this._state("controller","Nicht verfügbar"))+' · Modellabhängige Orientierung, keine gesicherte Diagnose. <a href="https://www.viessmann.de/de/wissen/wartung-und-reparatur/fehlercodes.html" target="_blank" rel="noopener noreferrer">Viessmann-Fehlercodes</a></p>';
+    let history='<h3>Störungsverlauf · 24 Stunden</h3>';
+    if(job.loading)history+='<div class="cons-empty" role="status">Lade Recorder-Sensorhistorie …</div>';
+    else{
+      const names={fault:"Störung",lockout:"Verriegelung",connection:"Optolink"},span=job.bounds.end-job.bounds.start;
+      const date=at=>this._historyFormatDate(at,"24h",true);
+      history+='<div class="fault-timeline">'+Object.entries(names).map(([k,name])=>'<div class="fault-track-row"><span>'+name+'</span><div class="fault-track" aria-label="'+name+'">'+job.segments[k].map(s=>{const cls=s.value===null?"unknown":s.value===(k==="connection"?0:1)?k==="connection"?"disconnected":"danger":"okay",width=(s.end-s.at)/span*100;return '<span class="'+cls+'" style="width:'+width+'%" title="'+esc(date(s.at)+" – "+date(s.end)+" · "+label(k,s.value))+'"></span>';}).join("")+'</div></div>').join("")+'<div class="fault-axis"><span></span><div>'+Array.from({length:5},(_,i)=>'<span>'+esc(this._historyFormatDate(job.bounds.start+span*i/4,"24h"))+'</span>').join("")+'</div></div></div><div class="fault-legend"><span><i class="okay"></i>Inaktiv / verbunden</span><span><i class="danger"></i>Störung / Verriegelung</span><span><i class="disconnected"></i>Getrennt</span><span><i class="unknown"></i>Nicht bestätigt</span></div>';
+      history+='<div class="fault-events"><h3>Beobachtete Zustandswechsel</h3>'+(job.events.length?job.events.slice(0,20).map(e=>'<div><strong>'+names[e.key]+(e.key==="connection"?" getrennt":" begonnen")+'</strong><span>'+esc(date(e.at))+'</span></div>').join(""):'<p class="cons-note">Keine eindeutig beobachteten neuen Ereignisse. Das schließt bereits aktive oder nicht aufgezeichnete Störungen nicht aus.</p>')+'</div>';
+      if(job.snapshot){const names={boiler:"Kessel",flow:"Vorlauf",outside:"Außen",power:"Brennerleistung"};history+='<h3>Messwerte beim letzten beobachteten Störungsbeginn</h3><p class="cons-note">'+esc(date(job.snapshot.at))+' · zuletzt davor im bestätigten Verbindungsabschnitt aufgezeichnet, keine Live-Ersatzwerte.</p><div class="fault-tiles">'+job.snapshot.values.map(v=>'<div class="fault-tile"><span>'+names[v.key]+'</span><strong>'+(v.value===null?"—":esc(v.value.toLocaleString("de-DE",{maximumFractionDigits:1})+" "+this._unit(v.key,v.key==="power"?"%":"°C")))+'</strong>'+(v.value===null?"":'<small>'+esc(date(v.at))+'</small>')+'</div>').join("")+'</div>';}
+      history+='<p class="cons-note">Nur 24-h-Recorder-Historie. Störung und Verriegelung sind bei fehlender Optolink-Bestätigung grau. '+(job.errors?.length?"Einige Recorder-Abfragen sind fehlgeschlagen.":"")+'</p>';
+    }
+    return head+history+memory+'</section>';
+  }
+
+  _bindFault(){
+    this.shadowRoot.querySelector("[data-fault-refresh]")?.addEventListener("click",()=>{this._faultJob=null;const old=this._forceRender;this._forceRender=true;try{this._render();}finally{this._forceRender=old;}});
+  }
+
   _styles() { return `
+    .fault-monitor{container-type:inline-size;min-width:0}.fault-monitor h3{margin:22px 0 10px;font-size:16px}.fault-monitor a{color:var(--brand);text-decoration:underline}.fault-banner{display:flex;align-items:center;gap:14px;padding:20px;border-radius:14px;border:1px solid var(--line);background:var(--soft)}.fault-banner strong{font-size:clamp(19px,4cqi,27px)}.fault-banner p{margin:4px 0 0;font-size:13px;line-height:1.45;color:inherit}.fault-indicator{width:14px;height:14px;border-radius:50%;background:#dfaa4f;flex:none;box-shadow:0 0 0 6px #dfaa4f25}.fault-banner.alarm{background:#a83638;color:#fff4f4;border-color:#da6164}.fault-banner.alarm .fault-indicator{background:#ffd8d8;box-shadow:0 0 0 6px #fff3}.fault-banner.clear{background:#14765d;color:#e8fff5;border-color:#38a68d}.fault-banner.clear .fault-indicator{background:#a2e8c9;box-shadow:0 0 0 6px #fff3}.fault-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));gap:8px;margin:12px 0}.fault-tile{background:var(--soft);border:1px solid var(--line);border-radius:11px;padding:12px;display:grid;gap:5px;min-width:0}.fault-tile span,.fault-tile small,.fault-memory-row small{color:var(--muted);font-size:12px;overflow-wrap:anywhere}.fault-tile strong{font-size:16px;overflow-wrap:anywhere}.fault-track-row,.fault-axis{display:grid;grid-template-columns:94px minmax(0,1fr);align-items:center;gap:8px;margin:10px 0;font-size:12px;color:var(--muted)}.fault-track{height:25px;border-radius:7px;display:flex;overflow:hidden;background:var(--soft);border:1px solid var(--line)}.fault-track span{height:100%;flex:none}.fault-monitor .okay{background:#329e84}.fault-monitor .danger{background:#e35e60}.fault-monitor .disconnected{background:#e29a42}.fault-monitor .unknown{background:repeating-linear-gradient(135deg,#7b87924d 0 4px,#7b879225 4px 8px)}.fault-axis>div{display:flex;justify-content:space-between;font-size:11px;gap:3px}.fault-legend{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:12px;color:var(--muted)}.fault-legend span{display:flex;align-items:center;gap:6px}.fault-legend i{width:11px;height:11px;border-radius:3px}.fault-memory{border:1px solid var(--line);border-radius:12px;overflow:hidden}.fault-memory-row,.fault-events>div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;padding:12px;border-bottom:1px solid var(--line);font-size:13px}.fault-memory-row:first-child{background:var(--soft)}.fault-memory-row:last-child,.fault-events>div:last-child{border-bottom:0}.fault-memory-row>div{display:grid;gap:4px;overflow-wrap:anywhere}.fault-events>div span{text-align:right;color:var(--muted)}@container(max-width:450px){.fault-track-row,.fault-axis{grid-template-columns:72px minmax(0,1fr);font-size:10px;gap:5px}.fault-axis>div{font-size:9px}.fault-memory-row{grid-template-columns:1fr;gap:5px}.fault-memory-row>div:empty{display:none}.fault-banner{padding:14px}.fault-tile{padding:10px}}
+
     .opt-panel{container-type:inline-size;min-width:0}.opt-panel h3{margin:22px 0 10px;font-size:16px}
     .opt-date{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:end;margin:0 0 13px}.opt-date label{display:grid;gap:5px;font-size:12px;color:var(--muted);max-width:350px}.opt-date input{width:100%;min-width:0;font:inherit;color:var(--ink);background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:10px;min-height:42px}.opt-date small{grid-column:1/-1;color:var(--muted);line-height:1.4}.opt-date button{min-height:42px}
     .opt-periods{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.opt-periods>div{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:12px;display:grid;gap:5px}.opt-periods span{font-size:12px;color:var(--muted)}.opt-periods strong{font-size:13px;font-weight:650;overflow-wrap:anywhere}
@@ -2600,7 +2689,7 @@ class VitodensCockpitPanel extends HTMLElement {
     if(page==="overview") body = hero+metrics(outside(),flow(),room(),water())+'<div class="split">'+mode+controls+'</div><div class="split">'+this._card("Anlagenstatus",this._statusRow("Brenner","burner")+this._statusRow("Speicherladepumpe","dhwPump")+this._statusRow("Zirkulationspumpe","circulation")+this._link("schema","Anlage öffnen")+this._link("diagnostics","Zur Diagnose"))+this._card("Leistung & Betrieb",metrics(power(),pump())+this._link("heating","Heizungsdetails"))+'</div>';
     if(page==="heating") body = metrics(outside(),boiler(),flow(),room(),power(),pump(),m("Interne Pumpe","internalSpeed","pump","#299c88","%",0),m("Volumenstrom","volume","waves","#478ed9","l/h",0))+'<div class="split">'+this._card("Raumtemperatur",'<div class="thermo-grid three">'+this._climate("roomClimate","Hauptthermostat")+this._climate("reducedClimate","Absenkung")+this._climate("comfortClimate","Komforttemperatur")+'</div>')+mode+'</div><div class="split">'+this._card("Heizkurve",this._reading("Neigung","slope")+this._reading("Niveau","level")+this._reading("Heizungsbetriebsart","heatingMode")+this._link("curve","Heizkurve einstellen"))+this._card("Heizkreis",this._statusRow("Interne Pumpe","internalPump")+this._statusRow("Frostschutz","frost")+this._link("schedules","Heizzeiten bearbeiten"))+'</div>';
     if(page==="hotwater") body = metrics(water(),m("Warmwasser-Austritt","dhwOutlet","water-percent","#478ed9","°C"))+'<div class="split">'+this._card("Warmwasserregelung",'<div class="thermo-grid single">'+this._climate("dhwClimate","Warmwasser")+'</div>'+this._reading("Warmwasserbereitung","dhwStatus")+this._link("schedules","Warmwasserzeiten bearbeiten"))+this._card("Pumpen & Zirkulation",this._statusRow("Speicherladepumpe","dhwPump")+this._statusRow("Zirkulationspumpe","circulation"))+'</div>';
-    if(page==="diagnostics") body = metrics(m("Brennerstarts","starts","counter","#d99b37","",0),m("Betriebsstunden","runtime","clock-outline","#299c88","h",1),m("Abgastemperatur","exhaust","thermometer","#e87945","°C"),power())+'<div class="split">'+this._card("Systemstatus",this._statusRow("Heizungsstörung","fault",true)+this._statusRow("Feuerungsautomat verriegelt","lockout",true)+this._statusRow("Optolink-Verbindung","connection")+this._reading("Regelungskennung","controller")+this._reading("Heizungsinterne Uhrzeit","boilerClock"))+this._card("Fehlerhistorie",this._reading("Letzter Fehler","lastError")+Array.from({length:10},(_,i)=>this._reading("Eintrag "+(i+1),"error"+(i+1))).join(""))+'</div>';
+    if(page==="diagnostics") body = this._faultMarkup()+metrics(m("Brennerstarts","starts","counter","#d99b37","",0),m("Betriebsstunden","runtime","clock-outline","#299c88","h",1),m("Abgastemperatur","exhaust","thermometer","#e87945","°C"),power())+this._card("Systemdetails",this._reading("Heizungsinterne Uhrzeit","boilerClock"));
     if(page==="schema") body = this._schemaPage();
     if(page==="schedules") body = this._scheduleCard();
     if(page==="curve") body = this._curvePage();
@@ -2614,7 +2703,7 @@ class VitodensCockpitPanel extends HTMLElement {
     const dialKey=samePage?previous?.dataset?.thermoDial:null;
     const navScroll=this.shadowRoot.querySelector(".nav")?.scrollLeft || 0;
     const pageClass="page "+(this._isDark()?"dark ":"")+(this._narrow?"narrow":"");
-    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>'+(page==="consumption"?(this._consumptionRange==="24h"?"Sensorhistorie":"Langzeitstatistik"):page==="cycling"?((this._cycleRange||"24h")==="24h"?"Sensorhistorie":"Langzeitstatistik"):page==="optimization"?((this._optRange||"24h")==="24h"?"Sensorhistorie":"Langzeitstatistik"):"Live-Daten")+' · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.16.1</footer></div>';
+    const markup='<div class="shell"><header class="topbar"><div class="brand"><button class="menu-toggle" aria-label="Home Assistant Menü öffnen" title="Home Assistant Menü öffnen">'+this._icon("menu")+'</button><span class="logo">'+this._icon("fire")+'</span><div><strong>Vitodens<span class="brand-accent">.</span></strong><small>COCKPIT</small></div></div><div class="connection '+(connected==="off"?"bad":"")+'"><i></i>'+connectionLabel+'</div></header><nav class="nav" aria-label="Cockpit-Navigation">'+Object.entries(tabs).map(([id,[label,icon]])=>'<button data-page="'+id+'" '+(page===id?'class="active" aria-current="page"':'')+'>'+this._icon(icon)+'<span>'+label+'</span></button>').join("")+'</nav>'+(this._notice?'<div role="alert" class="notice">'+this._escape(this._notice)+' <button data-dismiss>Schließen</button></div>':'')+'<div class="titlebar"><h1>'+tabs[page][0]+'</h1><span>'+(page==="consumption"?(this._consumptionRange==="24h"?"Sensorhistorie":"Langzeitstatistik"):page==="cycling"?((this._cycleRange||"24h")==="24h"?"Sensorhistorie":"Langzeitstatistik"):page==="optimization"?((this._optRange||"24h")==="24h"?"Sensorhistorie":"Langzeitstatistik"):"Live-Daten")+' · '+new Date().toLocaleDateString("de-DE",{day:"numeric",month:"long"})+'</span></div>'+body+'<footer>Vitodens Cockpit · 2.17.0</footer></div>';
     const main=this.shadowRoot.querySelector("main.page");
     const previousMarkers=samePage?this._thermoCapture(main):null;
     let navRetained=false;
@@ -2644,6 +2733,7 @@ class VitodensCockpitPanel extends HTMLElement {
     });
     if(page==="consumption")this._bindConsumption();
     if(page==="cycling")this._bindCycling();
+    if(page==="diagnostics")this._bindFault();
     if(page==="optimization")this._bindOptimization();
     this.shadowRoot.querySelector("[data-heater-picture]")?.addEventListener("change",e=>this._setHeaterPicture(e.target.value));
     this.shadowRoot.querySelector("[data-heater-picture]")?.addEventListener("blur",()=>{if(this._scrollRenderQueued)this._render();});
@@ -2965,6 +3055,7 @@ const VITODENS_CARD_FIELDS={
   cycling:[["burner","Brennerstatus","binary_sensor"],["connection","Optolink-Verbindung","binary_sensor"],["power","Modulation (Prozent)","sensor"],["starts","Brennerstarts (Zähler)","sensor"],["runtime","Betriebsstunden (Zähler)","sensor"]],
   consumption:[["entity","Gas- oder Energiezähler","sensor"],["price","Preissensor (optional)",["sensor","input_number","number"]]],
   status:[["status","Heizstatus","sensor"],["connection","Optolink-Verbindung","binary_sensor"],["fault","Heizungsstörung","binary_sensor"],["burner","Brennerstatus","binary_sensor"],["internalPump","Interne Pumpe","binary_sensor"],["dhwPump","Speicherladepumpe","binary_sensor"],["circulation","Zirkulationspumpe","binary_sensor"],["frost","Frostschutz","binary_sensor"]],
+  fault:[["fault","Heizungsstörung","binary_sensor"],["lockout","Feuerungsautomat verriegelt","binary_sensor"],["connection","Optolink-Verbindung","binary_sensor"],["controller","Regelungskennung","sensor"],["lastError","Letzter Fehler","sensor"],...Array.from({length:10},(_,i)=>["error"+(i+1),"Speicherplatz "+(i+1),"sensor"]),["boiler","Kesseltemperatur","sensor"],["flow","Vorlauftemperatur","sensor"],["outside","Außentemperatur","sensor"],["power","Brennerleistung","sensor"]],
   schedule:[]
 };
 const VITODENS_PROGRAMS={all:"Alle Programme",heating:"Heizung",hotwater:"Warmwasser",circulation:"Zirkulation"};
@@ -2975,6 +3066,7 @@ const VITODENS_EXTRA_CARDS={
   schedule:["vitodens-schedule-card","Vitodens Zeitpläne","Interaktives Wochenprogramm für Heizung, Warmwasser und Zirkulation."],
   cycling:["vitodens-cycling-card","Vitodens Taktanalyse","Brennerstarts, Laufzeiten, Modulation und kurze Brennerläufe."],
   consumption:["vitodens-consumption-card","Vitodens Verbrauch","Gas- und Energieverbrauch mit automatischer Preisquelle."],
+  fault:["vitodens-fault-card","Vitodens Störungsmonitor","Störungsstatus, Optolink-Verlauf und Fehlerspeicher."],
   status:["vitodens-status-card","Vitodens Anlagenstatus","Verbindung, Betriebszustand, Störungen und Pumpen."]
 };
 
@@ -3009,7 +3101,7 @@ class VitodensExtraCard extends VitodensCockpitPanel {
     if(this._weekSaving||Object.keys(this._schedulePending).length)throw new Error("Bitte warte, bis die Zeitplan-Speicherung beendet ist.");
     this._closeExtraHistory();this._history={};this._last={};this._historyCache.clear();
     this._scheduleDraft={};this._scheduleStatus={};this._weekSelected=null;this._weekCopyTargets=[];this._weekMessage="";this._weekTool="move";
-    this._extraConfig=next;
+    this._extraConfig=next;this._faultJob=null;
     if(kind==="schedule")this._scheduleType=program==="all"?"heating":program;
     this._render();
   }
@@ -3042,7 +3134,7 @@ class VitodensExtraCard extends VitodensCockpitPanel {
     this._render();
   }
   disconnectedCallback(){
-    super.disconnectedCallback();this._consumptionJob=null;this._cycleJob=null;this._closeExtraHistory();clearInterval(this._extraClock);this._extraClock=null;
+    super.disconnectedCallback();this._consumptionJob=null;this._cycleJob=null;this._faultJob=null;this._closeExtraHistory();clearInterval(this._extraClock);this._extraClock=null;
   }
   set hass(hass){
     this._hass=hass;
@@ -3079,6 +3171,7 @@ class VitodensExtraCard extends VitodensCockpitPanel {
   _extraMarkup(){
     if(this.kind==="consumption")return this._consumptionMarkup();
     if(this.kind==="cycling")return this._cycleMarkup();
+    if(this.kind==="fault")return this._faultMarkup();
     if(this.kind==="burner")return this._burnerMarkup();
     if(this.kind==="temperature")return this._temperatureMarkup();
     if(this.kind==="status")return this._statusMarkup();
@@ -3116,6 +3209,7 @@ class VitodensExtraCard extends VitodensCockpitPanel {
     main._extraMarkup=markup;
     if(this.kind==="consumption")this._bindConsumption();
     if(this.kind==="cycling")this._bindCycling();
+    if(this.kind==="fault")this._bindFault();
     if(this.kind==="schedule"){
       this._bindWeek();
       main.querySelectorAll("[data-schedule-input]").forEach(input=>input.addEventListener("blur",()=>{if(this._scrollRenderQueued)setTimeout(()=>this._render(),0);}));
@@ -3129,6 +3223,7 @@ class VitodensTemperatureCard extends VitodensExtraCard {static kind="temperatur
 class VitodensScheduleCard extends VitodensExtraCard {static kind="schedule";static getStubConfig(){return {program:"all"};}}
 class VitodensConsumptionCard extends VitodensExtraCard {static kind="consumption";getCardSize(){return 7;}getGridOptions(){return {columns:12,min_columns:6,rows:"auto",min_rows:4};}}
 class VitodensCyclingCard extends VitodensExtraCard {static kind="cycling";getCardSize(){return 9;}getGridOptions(){return {columns:12,min_columns:6,rows:"auto",min_rows:4};}}
+class VitodensFaultCard extends VitodensExtraCard {static kind="fault";getCardSize(){return 9;}getGridOptions(){return {columns:12,min_columns:6,rows:"auto",min_rows:4};}}
 class VitodensStatusCard extends VitodensExtraCard {static kind="status";}
 
 const vitodensExtraOption=(kind,key)=>kind==="temperature"||kind==="consumption"&&key==="entity"?"entity":kind==="schedule"?key:key.replace(/[A-Z]/g,m=>"_"+m.toLowerCase())+"_entity";
@@ -3212,7 +3307,7 @@ class VitodensExtraEditor extends VitodensThermostatEditor {
 }
 
 if(!customElements.get("vitodens-extra-card-editor"))customElements.define("vitodens-extra-card-editor",VitodensExtraEditor);
-for(const [kind,Card] of Object.entries({burner:VitodensBurnerCard,temperature:VitodensTemperatureCard,schedule:VitodensScheduleCard,status:VitodensStatusCard,consumption:VitodensConsumptionCard,cycling:VitodensCyclingCard})){
+for(const [kind,Card] of Object.entries({burner:VitodensBurnerCard,temperature:VitodensTemperatureCard,schedule:VitodensScheduleCard,status:VitodensStatusCard,consumption:VitodensConsumptionCard,cycling:VitodensCyclingCard,fault:VitodensFaultCard})){
   const [type,name,description]=VITODENS_EXTRA_CARDS[kind];
   if(!customElements.get(type))customElements.define(type,Card);
   if(typeof window!=="undefined"){
